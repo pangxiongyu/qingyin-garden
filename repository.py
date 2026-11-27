@@ -1,0 +1,210 @@
+"""Parameterized MySQL storage and authorization for workbench records."""
+import json
+import re
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from flask import g
+from db.core import connect
+from catalog import MODULES, NOTICE_ORIGINS, ROLES
+
+class Problem(Exception):
+    def __init__(self, message, status=400):
+        self.message, self.status = message, status
+        super().__init__(message)
+
+def db():
+    if "connection" not in g:
+        g.connection = connect()
+    return g.connection
+
+def query(sql, parameters=()):
+    with db().cursor() as cursor:
+        cursor.execute(sql, parameters)
+        return cursor.fetchall()
+
+def first(sql, parameters=()):
+    return next(iter(query(sql, parameters)), None)
+
+def execute(sql, parameters=()):
+    with db().cursor() as cursor:
+        cursor.execute(sql, parameters)
+        return cursor.lastrowid
+
+def member(roles):
+    return g.user["role"] in roles.split()
+
+def module(key):
+    meta = MODULES.get(key)
+    if not meta:
+        raise Problem("业务模块不存在。", 404)
+    if not member(meta.roles):
+        raise Problem("当前账号无权访问该业务。", 403)
+    return meta
+
+def scope(organization="", owner="", team=""):
+    if member("admin"):
+        return "TRUE", []
+    if member("public"):
+        return (owner + "=%s", [g.user["id"]]) if owner else ("TRUE", [])
+    if team and member("crew"):
+        return team + "=%s", [g.user["team_id"]]
+    if not organization:
+        return "TRUE", []
+    return organization + """ IN (
+      WITH RECURSIVE children AS (
+        SELECT id FROM organizations WHERE id=%s
+        UNION ALL SELECT o.id FROM organizations o JOIN children c ON o.parent_id=c.id
+      ) SELECT id FROM children
+    )""", [g.user["organization_id"]]
+
+def source(key, meta):
+    clause, values = scope(meta.organization, meta.owner, meta.team)
+    if key == "notices":
+        visible = []
+        for kind, related in NOTICE_ORIGINS.items():
+            target = MODULES[related]
+            if member(target.roles):
+                other, params = source(related,target)
+                visible.append(f"(t.kind=%s AND t.source_id IN (SELECT t.id {other}))")
+                values.extend([kind,*params])
+        clause += " AND (" + (" OR ".join(visible) or "FALSE") + ")"
+    return f"FROM {key} t {meta.joins} WHERE {clause}", values
+
+def raw_record(key, row_id, lock=False):
+    meta = module(key)
+    select, values = source(key,meta)
+    if lock:
+        # Resolve permission, then recheck the scope after taking the write lock.
+        if not first(f"SELECT t.id {select} AND t.id=%s",[*values,row_id]):
+            raise Problem("未找到该记录。",404)
+        first(f"SELECT id FROM {key} WHERE id=%s FOR UPDATE",(row_id,))
+    extra = ",x.name" if key=="adoption_targets" else ""
+    row = first(f"SELECT t.*{extra} {select} AND t.id=%s",[*values,row_id])
+    if not row:
+        raise Problem("未找到该记录。",404)
+    return row
+
+def scalar(value):
+    if isinstance(value, datetime):
+        return value.isoformat(timespec="seconds")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    return value
+
+LABEL_SELECTS = {
+    "green_sites":"t.name", "organizations":"t.name", "teams":"t.name", "plants":"t.name",
+    "pests":"t.name", "materials":"t.name", "pesticides":"t.name", "users":"t.name",
+    "ancient_trees":"t.code", "facilities":"CONCAT(t.type,' · ',t.code)", "adoption_targets":"x.name",
+    "plans":"CONCAT('#',t.id,' · ',t.project)", "work_orders":"CONCAT('#',t.id,' · ',t.project)",
+    "monitoring":"CONCAT('#',t.id,' · ',t.severity)", "applications":"CONCAT('#',t.id,' · ',t.applicant_name)",
+    "treatment_plans":"CONCAT('#',t.id,' · ',t.title)",
+    "irrigation_advice":"CONCAT('#',t.id,' · ',f.code,' · ',t.status)",
+}
+def label(key, row_id):
+    labels = g.setdefault("record_labels", {})
+    token = (key,row_id)
+    if token not in labels:
+        expression = LABEL_SELECTS.get(key)
+        if not expression:
+            return "#" + str(row_id)
+        joins = MODULES[key].joins if key in ("adoption_targets","irrigation_advice") else ""
+        found = first(f"SELECT {expression} AS label FROM {key} t {joins} WHERE t.id=%s",(row_id,))
+        labels[token] = found["label"] if found else "#" + str(row_id)
+    return labels[token]
+
+def rendered(meta,row,summary=False):
+    result = {"id":row["id"]}
+    for field in meta.fields:
+        if field.key not in row or (summary and field.key not in meta.summary):
+            continue
+        value = row[field.key]
+        if value is not None and field.ref:
+            value = label(field.ref,value)
+        elif field.key == "role":
+            value = ROLES[value]
+        elif field.kind == "bool" and value is not None:
+            value = "是" if value else "否"
+        result[field.key] = scalar(value)
+    return result
+
+def field_spec(field, current=None):
+    value = scalar(current)
+    if value and field.kind == "datetime-local":
+        value = str(value).replace(" ","T")[:16]
+    options = []
+    if field.ref:
+        target = module(field.ref)
+        select, values = source(field.ref,target)
+        if field.ref=="treatment_plans":
+            select += " AND t.status='已批准'"
+        if field.ref=="irrigation_advice":
+            select += " AND t.status='已确认' AND t.volume>0"
+        expression = LABEL_SELECTS.get(field.ref,"CONCAT('#',t.id)")
+        options = [{"value":x["id"],"label":x["label"]} for x in
+                   query(f"SELECT t.id,{expression} AS label {select} ORDER BY t.id DESC",values)]
+    elif field.choices:
+        options = [{"value":x,"label":ROLES.get(x,x)} for x in field.choices]
+    return {"key":field.key,"label":field.label,"type":field.kind,"value":value,
+            "required":not field.optional,"options":options}
+
+def values_for(fields, payload):
+    result = {}
+    for field in fields:
+        value = payload.get(field.key)
+        if field.kind == "bool":
+            result[field.key] = bool(value in (True,1,"1","true","on"))
+            continue
+        if value is None or value == "":
+            if not field.optional:
+                raise Problem("请填写「"+field.label+"」。")
+            result[field.key] = None
+            continue
+        try:
+            if field.ref:
+                value = int(str(value))
+                raw_record(field.ref,value)
+            elif field.choices:
+                if value not in field.choices:
+                    raise ValueError()
+            elif field.kind == "int":
+                value = int(str(value))
+            elif field.kind == "number":
+                value = Decimal(str(value))
+                if not value.is_finite():
+                    raise ValueError()
+            elif field.kind == "date":
+                value = date.fromisoformat(str(value))
+            elif field.kind == "datetime-local":
+                value = datetime.fromisoformat(str(value))
+                if value.tzinfo:
+                    raise ValueError()
+            elif field.kind == "json":
+                document = json.loads(value) if isinstance(value,str) else value
+                if not isinstance(document,(dict,list)):
+                    raise ValueError()
+                value = json.dumps(document,ensure_ascii=False,allow_nan=False)
+            elif field.kind in ("text","textarea","password","image"):
+                if not isinstance(value,str) or not value.strip() or len(value)>12000:
+                    raise ValueError()
+                if field.kind=="image":
+                    match = re.fullmatch(r"/api/photos/([0-9a-f]{32})",value)
+                    if not match or not first("SELECT id FROM photos WHERE id=%s AND user_id=%s",(match[1],g.user["id"])):
+                        raise ValueError()
+                value = value if field.kind=="password" else value.strip()
+        except (ValueError, TypeError, InvalidOperation):
+            raise Problem("「"+field.label+"」的取值无效。") from None
+        result[field.key] = value
+    return result
+
+def insert(key,data):
+    return execute(f"INSERT INTO {key} ({','.join(data)}) VALUES ({','.join(['%s']*len(data))})",list(data.values()))
+
+def update(key,row_id,data):
+    execute(f"UPDATE {key} SET "+",".join(name+"=%s" for name in data)+" WHERE id=%s",[*data.values(),row_id])
+
+def audit(key,row_id,operation,data):
+    safe = {k:("***" if k=="contact" else scalar(v)) for k,v in data.items() if k not in ("password","password_hash","failures","locked_until")}
+    insert("audit_log",{"user_id":g.user["id"],"entity":key,"row_id":row_id,
+                        "operation":operation,"changes":json.dumps(safe,ensure_ascii=False,default=str)})

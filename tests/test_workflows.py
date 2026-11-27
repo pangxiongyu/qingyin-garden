@@ -1,0 +1,339 @@
+"""Run with python -m tests.verify against a disposable MySQL instance."""
+import base64
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import hashlib
+import os
+import unittest
+from unittest.mock import patch
+
+from db.core import PASSWORD_SCHEME, connect, transaction, verify_password
+from server import create_app
+
+PASSWORD = "Garden2026!"
+
+def at(delta=timedelta()):
+    return (datetime.now()+delta).replace(microsecond=0).isoformat()
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.app=create_app()
+        self.client=self.app.test_client()
+
+    def login(self,user,password=PASSWORD):
+        return self.client.post("/api/login",json={"username":user,"password":password})
+
+    def sign_in(self, user):
+        result = self.login(user)
+        self.assertEqual(result.status_code,200,result.json)
+
+    def add(self,key,data,status=201):
+        result=self.client.post("/api/modules/"+key,json=data)
+        self.assertEqual(result.status_code,status,result.json)
+        return result.json.get("id")
+
+    def action(self,key,record,verb,data=None,status=200):
+        result=self.client.post(f"/api/modules/{key}/{record}/actions/{verb}",json=data or {})
+        self.assertEqual(result.status_code,status,result.json)
+        return result.json
+
+    def sql(self,statement,args=()):
+        with connect() as con,con.cursor() as cur:
+            cur.execute(statement,args)
+            return cur.fetchall()
+
+    def test_public_permissions_and_lock(self):
+        self.assertEqual(self.client.get("/api/dashboard").status_code,401)
+        self.assertEqual(self.client.get("/api/public").status_code,200)
+        self.assertNotIn("contact",self.client.get("/api/public").json["agreements"][0])
+        self.sign_in("public")
+        self.assertEqual(self.client.get("/api/modules/applications/2").status_code,404)
+        self.assertEqual(self.client.get("/api/modules/work_orders").status_code,403)
+        self.assertEqual(self.client.get("/api/reports/v_team_performance").status_code,403)
+        self.client.post("/api/logout",json={})
+        self.assertEqual(self.client.get("/api/modules/applications").status_code,401)
+        for _ in range(5):
+            self.assertEqual(self.login("resource2","错误的密码").status_code,401)
+        self.assertEqual(self.login("resource2").status_code,429)
+
+    def test_resource_reviews_and_constraints(self):
+        self.sign_in("resource")
+        self.assertEqual(self.client.get("/api/modules/green_sites/12").status_code,404)
+        self.add("plantings",{"green_site_id":1,"plant_id":1,"quantity":12,"area":"30",
+                              "planted_date":"2025-09-30","growth":"壮龄"},409)
+        proposal={"name":"清溪公园","type":"公园绿地","area":"3390.00","district":"云台区",
+                  "grade":"一级","longitude":"116.235","latitude":"39.858","built_year":2001,"organization_id":4}
+        change=self.action("green_sites",1,"propose",proposal)["id"]
+        self.sign_in("manager")
+        self.action("site_changes",change,"review",{"decision":"通过"})
+        self.assertEqual(str(self.sql("SELECT area FROM green_sites WHERE id=1")[0]["area"]),"3390.00")
+        self.action("restorations",3,"review",{"decision":"通过"})
+        self.sign_in("resource")
+        self.action("restorations",3,"restore",{"implementation":"补充覆盖并监测根区","result_health":"一般"})
+        self.assertEqual(self.sql("SELECT health FROM ancient_trees WHERE id=3")[0]["health"],"一般")
+
+    def test_order_rework_and_inventory_rollback(self):
+        self.sign_in("manager")
+        due=at(timedelta(days=3))
+        order=self.action("plans",1,"generate",{"due_at":due})["id"]
+        self.action("plans",1,"generate",{"due_at":due},status=409)
+        past=datetime.now().replace(microsecond=0)-timedelta(hours=3)
+        with patch("operations.NOW",return_value=past):
+            self.action("work_orders",order,"dispatch")
+        self.sign_in("crew")
+        self.assertEqual(self.client.get("/api/modules/work_orders/2").status_code,404)
+        self.action("work_orders",order,"start")
+        self.action("work_orders",order,"finish",status=409)
+        log=self.add("work_logs",{"work_order_id":order,"started_at":at(timedelta(hours=-2)),"ended_at":at(timedelta(hours=-1)),
+                                  "content":"检查边界并修剪，完成现场清点","hours":"0.75","weather":"晴"})
+        stock=self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"]
+        self.add("material_usage",{"work_log_id":log,"material_id":1,"quantity":"999999"},409)
+        self.assertEqual(self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"],stock)
+        self.add("material_usage",{"work_log_id":log,"material_id":1,"quantity":"2"})
+        self.assertEqual(self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"],stock-2)
+        self.action("work_orders",order,"finish")
+        self.sign_in("manager")
+        rework=self.action("work_orders",order,"inspect",{"decision":"返工","note":"东侧漏修，请补做","due_at":at(timedelta(days=5))})["rework_id"]
+        self.action("work_orders",order,"inspect",{"decision":"通过","note":"二次重复验收"},403)
+        self.assertEqual(self.sql("SELECT rework_of_id FROM work_orders WHERE id=%s",(rework,))[0]["rework_of_id"],order)
+        self.assertEqual(self.sql("SELECT status FROM work_orders WHERE id=%s",(order,))[0]["status"],"已作废")
+
+    def test_monitoring_treatment_and_alert(self):
+        self.sign_in("pest")
+        observed=self.add("monitoring",{"green_site_id":1,"plant_id":1,"pest_id":1,
+            "area":"130","severity":"重","monitored_at":at(timedelta(days=-12))})
+        self.assertTrue(self.sql("SELECT id FROM notices WHERE kind='植保预警' AND source_id=%s",(observed,)))
+        treatment={"monitoring_id":observed,"method":"化学","pesticide_id":1,"amount":"1","dilution":"1:1000",
+                   "treated_at":at(timedelta(days=-8)),"organization_id":4,"safety_days":7}
+        self.add("treatments",treatment,409)
+        self.action("monitoring",observed,"review",{"decision":"通过"})
+        self.add("treatments",treatment,409)
+        treatment["is_repeat_confirmed"]=True
+        execution=self.add("treatments",treatment)
+        self.action("treatments",execution,"evaluate",{"effect":"部分有效"})
+        self.action("treatments",execution,"evaluate",{"effect":"有效"},403)
+
+    def test_facilities_repair_and_water(self):
+        self.sign_in("facility")
+        self.action("facilities",3,"facility_state",{"status":"正常"},409)
+        watering={"facility_id":3,"started_at":at(timedelta(hours=-3)),"ended_at":at(timedelta(hours=-2)),
+                  "method":"定时灌溉","volume":"2.20","source":"再生水"}
+        self.add("irrigation",watering,409)
+        self.action("inspections",3,"repair",{"cost":"69"})
+        self.assertEqual(self.sql("SELECT status FROM facilities WHERE id=3")[0]["status"],"正常")
+        self.add("irrigation",watering)
+        self.add("irrigation",watering,409)
+        reading=self.add("moisture_readings",{"facility_id":3,"moisture":"17","forecast_rain":"1","measured_at":at(),"source":"人工"})
+        advice=self.sql("SELECT id,volume FROM irrigation_advice WHERE moisture_reading_id=%s",(reading,))[0]
+        self.assertGreater(advice["volume"],0)
+        self.action("irrigation_advice",advice["id"],"confirm",{"status":"已确认"})
+
+    def test_adoption_and_feedback_closed(self):
+        self.sign_in("public")
+        application=self.add("applications",{"applicant_type":"个人","applicant_name":"课程演示申请人","contact":"18800000099",
+                             "adoption_target_id":1,"years":2,"amount":"250"})
+        feedback=self.add("feedback",{"name":"课程演示反馈人","contact":"18800000098","type":"设施损坏","green_site_id":1,
+                         "location":"清溪公园东门","longitude":"116.235","latitude":"39.858","description":"入口附近喷头漏水"})
+        self.sign_in("manager")
+        agreement={"application_id":application,"signed_at":at(),"cycle":"季"}
+        self.add("agreements",agreement,409)
+        self.action("applications",application,"review",{"decision":"通过","note":"核对材料，准予认养"})
+        signed=self.add("agreements",{**agreement,"signed_at":at()})
+        self.add("agreements",{**agreement,"signed_at":at()},409)
+        self.action("agreements",signed,"publish")
+        self.assertTrue(any(x["id"]==signed for x in self.client.get("/api/public").json["agreements"]))
+        self.action("feedback",feedback,"resolve",{"reply":"未经受理就回复"},403)
+        self.action("feedback",feedback,"receive",{"note":"派发给清溪公园养护站"})
+        self.action("feedback",feedback,"handle",{"note":"现场更换漏水喷头"})
+        self.action("feedback",feedback,"resolve",{"reply":"已更换喷头并复查水压"})
+        self.sign_in("public")
+        response=self.client.get(f"/api/modules/feedback/{feedback}")
+        self.assertEqual(response.status_code,200)
+        self.assertIn("已办结",[r["value"] for r in response.json["fields"]])
+
+    def test_all_views_and_seed_volume(self):
+        self.sign_in("admin")
+        reports=self.client.get("/api/reports").json
+        self.assertEqual(len(reports),17)
+        for report in reports:
+            r=self.client.get("/api/reports/"+report["id"])
+            self.assertEqual(r.status_code,200,r.json)
+        for r in self.sql("SHOW FULL TABLES WHERE Table_type='BASE TABLE'"):
+            name=next(iter(r.values()))
+            self.assertGreaterEqual(self.sql(f"SELECT COUNT(*) AS n FROM {name}")[0]["n"],10,name)
+
+    def test_workbench_statistics_and_handover_follow_account_scope(self):
+        self.sign_in("admin")
+        response = self.client.get("/api/charts?days=30")
+        self.assertEqual(response.status_code, 200, response.json)
+        by_id = {chart["id"]: chart for chart in response.json["charts"]}
+        self.assertEqual(set(by_id), {"workflow", "projects", "pest", "water", "feedback", "adoption"})
+        for chart in by_id.values():
+            for bar in chart["bars"]:
+                records = self.client.get(f"/api/charts/{chart['id']}/records", query_string={
+                    "category": bar["id"], "days": 30,
+                })
+                self.assertEqual(records.status_code, 200, records.json)
+                self.assertEqual(records.json["value"], bar["value"])
+        self.assertEqual(self.client.get("/api/charts?days=8").status_code, 400)
+        handover = self.client.get("/api/handover?preview=1")
+        self.assertEqual(handover.status_code, 200, handover.json)
+        self.assertIn("restorations", {item["id"] for item in handover.json["sections"]})
+        self.assertTrue(all(len(item["rows"]) <= 3 for item in handover.json["sections"]))
+        self.sign_in("crew")
+        self.assertEqual(self.client.get("/api/charts/water/records?category=雨水").status_code, 403)
+        self.assertEqual({item["id"] for item in self.client.get("/api/handover").json["sections"]}, {"work_orders"})
+        self.sign_in("public")
+        self.assertEqual(self.client.get("/api/handover").status_code, 403)
+        charts = {item["id"] for item in self.client.get("/api/charts").json["charts"]}
+        self.assertEqual(charts, {"feedback", "adoption"})
+
+    def test_notice_reads_are_idempotent_and_account_specific(self):
+        self.sign_in("admin")
+        result = self.client.get("/api/notifications?filter=unread")
+        self.assertEqual(result.status_code, 200, result.json)
+        notice = result.json["rows"][0]
+        path = f"/api/notifications/{notice['id']}/read"
+        initial = result.json["unread"]
+        self.assertEqual(self.client.post(path, json={}).json["unread"], initial - 1)
+        self.assertEqual(self.client.post(path, json={}).json["unread"], initial - 1)
+        detail = self.client.get(f"/api/modules/notices/{notice['id']}").json
+        self.assertEqual(detail["related"][0]["id"], notice["source_id"])
+        self.sign_in("public")
+        self.assertEqual(self.client.post(path, json={}).status_code, 404)
+        self.sign_in("crew")
+        result = self.client.get("/api/notifications")
+        self.assertEqual(result.status_code, 200, result.json)
+        for row in result.json["rows"]:
+            self.assertIsNone(row["read_at"])
+            self.assertEqual(row["module"], "work_orders")
+            self.assertEqual(self.client.get(f"/api/modules/work_orders/{row['source_id']}").status_code, 200)
+
+    def test_catalog_create_edit_delete(self):
+        self.sign_in("admin")
+        plant={"name":"紫叶李","latin_name":"Prunus cerasifera","category":"乔木"}
+        record=self.add("plants",plant)
+        changed=self.client.put(f"/api/modules/plants/{record}",json={**plant,"category":"观花乔木"})
+        self.assertEqual(changed.status_code,200)
+        self.action("plants",record,"delete")
+        self.assertEqual(self.client.get(f"/api/modules/plants/{record}").status_code,404)
+        self.action("plants",1,"delete",status=409)
+
+    def test_annual_statistics_do_not_duplicate_registers(self):
+        self.sign_in("admin")
+        annual=self.client.get("/api/reports/v_resource_annual?size=20")
+        self.assertEqual(annual.status_code,200,annual.json)
+        totals=self.sql("SELECT SUM(sites) AS sites,SUM(area) AS area,SUM(ancient_count) AS trees FROM v_resource_annual")[0]
+        sites=self.sql("SELECT COUNT(*) AS sites,SUM(area) AS area FROM green_sites")[0]
+        self.assertEqual((totals["sites"],totals["area"]),(sites["sites"],sites["area"]))
+        self.assertEqual(totals["trees"],self.sql("SELECT COUNT(*) AS n FROM ancient_trees")[0]["n"])
+        self.assertTrue(any(r["grade"]=="独立古树" for r in self.sql("SELECT grade FROM v_resource_annual")))
+        actual=self.sql("SELECT SUM(observations) AS n,SUM(affected_area) AS area FROM v_pest_annual")[0]
+        expected=self.sql("SELECT COUNT(*) AS n,SUM(area) AS area FROM monitoring WHERE status<>'驳回'")[0]
+        self.assertEqual(actual,expected)
+
+    def test_treatment_plan_requires_review_and_matches_execution(self):
+        self.sign_in("pest")
+        plan=self.add("treatment_plans",{"monitoring_id":1,"title":"现场生物防治","method":"生物",
+                      "details":"核验发生范围，安排复查","scheduled_at":at(timedelta(hours=2))})
+        record={"plan_id":plan,"monitoring_id":1,"method":"生物","organization_id":4,"treated_at":at()}
+        self.add("treatments",record,409)
+        self.action("treatment_plans",plan,"review",{"decision":"通过","note":"审核通过"},403)
+        self.sign_in("manager")
+        self.action("treatment_plans",plan,"review",{"decision":"通过","note":"审核通过"})
+        self.sign_in("pest")
+        form=self.client.get(f"/api/modules/treatments/form?source={plan}").json
+        self.assertEqual({f["key"] for f in form["fields"] if f["locked"]},
+                         {"plan_id","monitoring_id","method","organization_id"})
+        self.add("treatments",{**record,"treated_at":at(),"method":"物理"},409)
+        executed=self.add("treatments",{**record,"treated_at":at()})
+        self.assertEqual(self.sql("SELECT status FROM treatment_plans WHERE id=%s",(plan,))[0]["status"],"已执行")
+        self.assertIn(executed,[r["id"] for r in self.client.get(f"/api/modules/treatment_plans/{plan}").json["related"]])
+        self.add("treatments",{**record,"treated_at":at()},409)
+
+    def test_irrigation_advice_links_one_real_execution(self):
+        self.sign_in("facility")
+        reading=self.add("moisture_readings",{"facility_id":2,"moisture":17,"forecast_rain":0,
+                                             "measured_at":at(timedelta(hours=-2))})
+        advice=self.sql("SELECT id FROM irrigation_advice WHERE moisture_reading_id=%s",(reading,))[0]["id"]
+        watering={"advice_id":advice,"facility_id":2,"started_at":at(timedelta(minutes=-40)),
+                  "ended_at":at(timedelta(minutes=-20)),"method":"分区灌溉","volume":"2.25","source":"再生水"}
+        self.add("irrigation",watering,409)
+        with patch("operations.NOW",return_value=datetime.now()-timedelta(hours=1)):
+            self.action("irrigation_advice",advice,"confirm",{"status":"已确认"})
+        self.add("irrigation",{**watering,"facility_id":1},409)
+        self.add("irrigation",{**watering,"started_at":at(timedelta(minutes=-80))},409)
+        row=self.add("irrigation",watering)
+        state=self.sql("SELECT status,volume FROM v_irrigation_execution WHERE advice_number=%s",(advice,))[0]
+        self.assertEqual(state,{"status":"已执行","volume":Decimal("2.250")})
+        self.assertIn(row,[r["id"] for r in self.client.get(f"/api/modules/irrigation_advice/{advice}").json["related"]
+                           if r["module"]=="irrigation"])
+        self.add("irrigation",{**watering,"started_at":at(timedelta(minutes=-18)),
+                              "ended_at":at(timedelta(minutes=-9))},409)
+
+    def test_historical_fulfillment_notices_are_private_and_resolve_by_period(self):
+        old=datetime.now()-timedelta(days=500)
+        with transaction() as con, con.cursor() as cur:
+            cur.execute("""INSERT INTO applications(user_id,applicant_type,applicant_name,contact,adoption_target_id,
+                       years,amount,applied_at,status) VALUES(7,'个人','历史提醒验收','18800000091',1,1,10,%s,'通过')""",
+                        (old-timedelta(days=2),))
+            cur.execute("""INSERT INTO agreements(application_id,signed_at,amount,cycle) VALUES(%s,%s,10,'季')""",
+                        (cur.lastrowid,old))
+            agreement=cur.lastrowid
+            cur.execute("""INSERT INTO fulfillments(agreement_id,period,fulfilled_at,method,content,reviewer_id)
+                           VALUES(%s,2,NOW(),'志愿服务','第二期已履约',1)""",(agreement,))
+            cur.execute("CALL refresh_notices()")
+            cur.execute("CALL refresh_notices()")
+        rows=self.sql("SELECT id,stage FROM notices WHERE kind='履约提醒' AND source_id=%s ORDER BY stage",(agreement,))
+        self.assertEqual([r["stage"] for r in rows],[1,3,4])
+        self.sign_in("public")
+        visible=self.client.get("/api/notifications").json["rows"]
+        self.assertTrue({r["id"] for r in rows}.issubset({r["id"] for r in visible}))
+        self.sign_in("public2")
+        self.assertEqual(self.client.get(f"/api/modules/notices/{rows[0]['id']}").status_code,404)
+        self.sign_in("manager")
+        self.add("fulfillments",{"agreement_id":agreement,"period":1,"fulfilled_at":at(),
+                                 "method":"志愿服务","content":"补登第一期"})
+        self.assertIsNotNone(self.sql("SELECT resolved_at FROM notices WHERE id=%s",(rows[0]["id"],))[0]["resolved_at"])
+        self.assertEqual(self.sql("SELECT overdue_periods FROM v_fulfillment_progress WHERE id=%s",(agreement,))[0]["overdue_periods"],2)
+        with connect(admin=True) as con, con.cursor() as cur:
+            cur.execute("""SELECT STATUS FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()
+                           AND EVENT_NAME='scheduled_notice_refresh'""")
+            self.assertEqual(cur.fetchone(),{"STATUS":"ENABLED"})
+
+    def test_authenticated_sensor_and_weather_model_store_distinct_sources(self):
+        key="integration-local-device-token-001"
+        payload={"facility_code":"SS-001","moisture":"18.25",
+                 "measured_at":(datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat()}
+        with patch.dict(os.environ, {"GARDEN_SENSOR_TOKENS":'{"SS-001":"'+key+'"}'}), \
+             patch("db.weather.forecast",return_value=Decimal("1.2")) as provider:
+            path="/api/sensors/moisture"
+            self.assertEqual(self.client.post(path,json=payload).status_code,401)
+            headers={"Authorization":"Bearer "+key}
+            self.assertEqual(self.client.post(path,json={**payload,"facility_code":"SS-002"},headers=headers).status_code,401)
+            first=self.client.post(path,json=payload,headers=headers)
+            retry=self.client.post(path,json=payload,headers=headers)
+            self.assertEqual((first.status_code,retry.status_code),(201,200))
+            self.assertEqual(first.json["id"],retry.json["id"])
+            self.assertEqual(provider.call_count,1)
+        reading=first.json["id"]
+        self.assertEqual(self.sql("SELECT source FROM moisture_readings WHERE id=%s",(reading,))[0]["source"],"设备")
+        self.assertTrue(self.sql("SELECT id FROM irrigation_advice WHERE moisture_reading_id=%s",(reading,)))
+        self.sign_in("facility")
+        stamp=datetime.now().replace(minute=0,second=0,microsecond=0)-timedelta(hours=2)
+        with patch("db.weather.forecast",return_value=(Decimal("12"),Decimal("3.1"),stamp)):
+            sampled=self.action("facilities",2,"sync_weather")["id"]
+        self.assertEqual(self.sql("SELECT source FROM moisture_readings WHERE id=%s",(sampled,))[0]["source"],"气象接入")
+
+    def test_legacy_hash_is_upgraded_only_after_valid_login(self):
+        salt=b"test-legacy-salt!"
+        digest=hashlib.scrypt(PASSWORD.encode(),salt=salt,n=16384,r=8,p=1,dklen=32)
+        legacy="scrypt$"+base64.b64encode(salt).decode()+"$"+base64.b64encode(digest).decode()
+        with transaction() as con, con.cursor() as cur:
+            cur.execute("UPDATE users SET password_hash=%s WHERE username='admin'",(legacy,))
+        self.assertEqual(self.login("admin","错误的密码").status_code,401)
+        self.assertEqual(self.sql("SELECT password_hash FROM users WHERE username='admin'")[0]["password_hash"],legacy)
+        self.sign_in("admin")
+        upgraded=self.sql("SELECT password_hash FROM users WHERE username='admin'")[0]["password_hash"]
+        self.assertTrue(upgraded.startswith(PASSWORD_SCHEME))
+        self.assertTrue(verify_password(PASSWORD,upgraded))

@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.runtime/
+backups/
+dist/
+/welcome/node_modules/
+.taste-skill/
+.impeccable/
+~$*
+*.log
