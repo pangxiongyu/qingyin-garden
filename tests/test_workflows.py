@@ -17,8 +17,7 @@ def at(delta=timedelta()):
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
-        self.app=create_app()
-        self.client=self.app.test_client()
+        self.client=create_app().test_client()
 
     def login(self,user,password=PASSWORD):
         return self.client.post("/api/login",json={"username":user,"password":password})
@@ -123,7 +122,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.sql("SELECT status FROM facilities WHERE id=3")[0]["status"],"正常")
         self.add("irrigation",watering)
         self.add("irrigation",watering,409)
-        reading=self.add("moisture_readings",{"facility_id":3,"moisture":"17","forecast_rain":"1","measured_at":at(),"source":"人工"})
+        reading=self.add("moisture_readings",{"facility_id":3,"moisture":"17","forecast_rain":"1","measured_at":at()})
         advice=self.sql("SELECT id,volume FROM irrigation_advice WHERE moisture_reading_id=%s",(reading,))[0]
         self.assertGreater(advice["volume"],0)
         self.action("irrigation_advice",advice["id"],"confirm",{"status":"已确认"})
