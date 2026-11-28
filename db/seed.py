@@ -12,6 +12,36 @@ JOBS = ["修剪","除草","施肥","补植","保洁","防寒"]
 SEASONS = ["春","夏","秋","冬"]
 PASSWORD = "Garden2026!"
 
+def ensure_pest_area_boundary(cursor):
+    """Keep one demonstration observation whose area alone triggers an alert."""
+    cursor.execute("""SELECT g.id AS site_id,p.id AS pest_id,p.host_plant_id AS plant_id,u.id AS user_id,
+                             rule_value(g.organization_id,'发病面积',100) AS threshold
+                      FROM green_sites g JOIN users u ON u.username='pest' AND u.role='pest'
+                      JOIN pests p ON p.name='槐蚜'
+                      JOIN plantings s ON s.green_site_id=g.id AND s.plant_id=p.host_plant_id
+                      WHERE g.code='GD-001' AND g.name='清溪公园'""")
+    source = cursor.fetchone()
+    if not source or source["threshold"] != 100:
+        raise RuntimeError("缺少清溪公园的验收演示档案，或发生面积阈值已调整。")
+    keys = (source["site_id"], source["plant_id"], source["pest_id"])
+    cursor.execute("""SELECT m.id FROM monitoring m
+                      JOIN notices n ON n.kind='植保预警' AND n.source_id=m.id AND n.stage=0
+                      WHERE m.green_site_id=%s AND m.plant_id=%s AND m.pest_id=%s
+                        AND m.area=100 AND m.severity='中' AND m.affected_trees IS NULL
+                      ORDER BY m.id LIMIT 1""", keys)
+    existing = cursor.fetchone()
+    if existing:
+        return existing["id"], False
+
+    cursor.execute("""INSERT INTO monitoring(green_site_id,plant_id,pest_id,area,severity,monitored_at,user_id)
+                      VALUES(%s,%s,%s,100,'中',NOW(),%s)""", (*keys, source["user_id"]))
+    record_id = cursor.lastrowid
+    cursor.execute("SELECT id FROM notices WHERE kind='植保预警' AND source_id=%s AND stage=0", (record_id,))
+    if not cursor.fetchone():
+        raise RuntimeError("100 平方米的验收样本未触发预警。请核对植保触发器。")
+    return record_id, True
+
+
 def seed_example_photos(cursor):
     """Attach the bundled demonstration illustration to the first twelve demo work logs."""
     illustration = (ROOT/"web"/"assets"/"park.webp").read_bytes()
@@ -122,3 +152,4 @@ def seed():
         add("audit_log","user_id entity row_id operation changes",[(1,"green_sites",i,"导入台账",'{"source":"seed"}') for i in ids])
         cur.execute("CALL refresh_notices()")
         cur.execute("INSERT INTO notice_reads(user_id,notice_id) SELECT 1,id FROM notices ORDER BY id LIMIT 10")
+        ensure_pest_area_boundary(cur)

@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from db.core import PASSWORD_SCHEME, connect, transaction, verify_password
+from db.repair_demo import repair_demo
 from server import create_app
 
 PASSWORD = "Garden2026!"
@@ -160,6 +161,43 @@ class WorkflowTests(unittest.TestCase):
         for r in self.sql("SHOW FULL TABLES WHERE Table_type='BASE TABLE'"):
             name=next(iter(r.values()))
             self.assertGreaterEqual(self.sql(f"SELECT COUNT(*) AS n FROM {name}")[0]["n"],10,name)
+
+    def test_demo_repair_preserves_existing_records_and_can_be_repeated(self):
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM monitoring WHERE area=100 AND severity='中' AND affected_trees IS NULL")
+            sample_id, = (row["id"] for row in cur.fetchall())
+            cur.execute("SELECT user_id, notice_id, read_at FROM notice_reads ORDER BY notice_id LIMIT 1")
+            original_read = cur.fetchone()
+            cur.execute("DELETE FROM notice_reads WHERE notice_id<>%s", (original_read["notice_id"],))
+            cur.execute("DELETE FROM notices WHERE kind='植保预警' AND source_id=%s", (sample_id,))
+            cur.execute("DELETE FROM monitoring WHERE id=%s", (sample_id,))
+            cur.execute("UPDATE treatments SET plan_id=NULL WHERE plan_id IS NOT NULL")
+            cur.execute("DELETE FROM treatment_plans")
+            cur.execute("SELECT COUNT(*) AS n FROM treatments")
+            treatments_before = cur.fetchone()["n"]
+
+            plans, reads, repaired_sample, inserted = repair_demo(cur)
+            self.assertEqual((plans, reads, inserted), (10, 9, True))
+            self.assertEqual(repair_demo(cur), (0, 0, repaired_sample, False))
+            cur.execute("""SELECT COUNT(*) AS n FROM treatment_plans p JOIN monitoring m ON m.id=p.monitoring_id
+                           WHERE m.status='已审核' AND p.status='待审核' AND p.scheduled_at>=m.monitored_at""")
+            self.assertEqual(cur.fetchone()["n"], 10)
+            cur.execute("SELECT COUNT(*) AS n FROM treatments")
+            self.assertEqual(cur.fetchone()["n"], treatments_before)
+            cur.execute("SELECT user_id,notice_id,read_at FROM notice_reads ORDER BY notice_id LIMIT 1")
+            self.assertEqual(cur.fetchone(), original_read)
+            cur.execute("SELECT COUNT(*) AS n FROM notice_reads")
+            self.assertEqual(cur.fetchone()["n"], 10)
+            conn.rollback()
+
+    def test_pest_area_alert_includes_the_exact_threshold(self):
+        self.sign_in("pest")
+        for area, expected in (("99.99", False), ("100.00", True), ("100.01", True)):
+            with self.subTest(area=area):
+                record_id = self.add("monitoring", {"green_site_id":1,"plant_id":1,"pest_id":1,
+                    "area":area,"severity":"中","monitored_at":at()})
+                alerts = self.sql("SELECT id FROM notices WHERE kind='植保预警' AND source_id=%s", (record_id,))
+                self.assertEqual(len(alerts), int(expected))
 
     def test_workbench_statistics_and_handover_follow_account_scope(self):
         self.sign_in("admin")

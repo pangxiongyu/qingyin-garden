@@ -1,0 +1,66 @@
+"""Add missing acceptance fixtures to the existing Qingyin demonstration database."""
+from .core import transaction
+from .seed import ensure_pest_area_boundary
+
+MIN_RECORDS = 10
+
+
+def repair_demo(cursor):
+    cursor.execute("SELECT id FROM users WHERE username='admin' AND role='admin' FOR UPDATE")
+    admin = cursor.fetchone()
+    if not admin:
+        raise RuntimeError("缺少青荫演示管理员账号。")
+    admin_id = admin["id"]
+
+    cursor.execute("SELECT COUNT(*) AS n FROM treatment_plans")
+    plans_needed = max(0, MIN_RECORDS - cursor.fetchone()["n"])
+    if plans_needed:
+        cursor.execute("""SELECT m.id,g.name,GREATEST(NOW()+INTERVAL 1 DAY,m.monitored_at) AS scheduled_at
+                          FROM monitoring m
+                          JOIN green_sites g ON g.id=m.green_site_id
+                          JOIN pests p ON p.id=m.pest_id AND p.host_plant_id=m.plant_id
+                          WHERE m.id BETWEEN 1 AND 12 AND m.status='已审核'
+                            AND g.code=CONCAT('GD-',LPAD(m.id,3,'0'))
+                            AND NOT EXISTS (SELECT 1 FROM treatment_plans t WHERE t.monitoring_id=m.id)
+                          ORDER BY m.id LIMIT %s FOR UPDATE""", (plans_needed,))
+        candidates = cursor.fetchall()
+        if len(candidates) != plans_needed:
+            raise RuntimeError("带有已审核监测的青荫演示档案数量不足。")
+        cursor.executemany("""INSERT INTO treatment_plans
+                              (monitoring_id,title,method,details,scheduled_at,actor_id)
+                              VALUES(%s,%s,'物理','复巡确认危害范围，清理受害枝叶并记录复核情况。',%s,%s)""",
+                           [(row["id"], row["name"]+"复巡防治方案（验收演示）",
+                             row["scheduled_at"], admin_id) for row in candidates])
+
+    cursor.execute("SELECT COUNT(*) AS n FROM notice_reads")
+    reads_needed = max(0, MIN_RECORDS - cursor.fetchone()["n"])
+    if reads_needed:
+        cursor.execute("""SELECT n.id FROM notices n
+                          JOIN monitoring m ON n.kind='植保预警' AND n.source_id=m.id
+                          JOIN green_sites g ON g.id=m.green_site_id
+                          WHERE m.id BETWEEN 1 AND 24 AND n.stage=0
+                            AND g.code=CONCAT('GD-',LPAD(MOD(m.id-1,12)+1,3,'0'))
+                            AND NOT EXISTS (SELECT 1 FROM notice_reads r
+                                            WHERE r.user_id=%s AND r.notice_id=n.id)
+                          ORDER BY n.id LIMIT %s""", (admin_id, reads_needed))
+        notices = cursor.fetchall()
+        if len(notices) != reads_needed:
+            raise RuntimeError("可用于补齐已读记录的历史演示预警数量不足。")
+        cursor.executemany("""INSERT INTO notice_reads(user_id,notice_id) VALUES(%s,%s)
+                              ON DUPLICATE KEY UPDATE read_at=notice_reads.read_at""",
+                           [(admin_id, row["id"]) for row in notices])
+        reads_needed = cursor.rowcount
+
+    record_id, inserted = ensure_pest_area_boundary(cursor)
+    return plans_needed, reads_needed, record_id, inserted
+
+
+def main():
+    with transaction() as connection, connection.cursor() as cursor:
+        plans, reads, record_id, inserted = repair_demo(cursor)
+    action = "新增" if inserted else "已有"
+    print(f"补录防治方案 {plans} 条、通知已读 {reads} 条，{action} 100 平方米监测样本 #{record_id}。")
+
+
+if __name__ == "__main__":
+    main()
