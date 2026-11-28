@@ -509,7 +509,7 @@ def create_app():
     def static(asset):
         if asset.startswith("api/"):
             abort(404)
-        return send_from_directory(ROOT/"web",asset)
+        return send_from_directory(ROOT/"web",asset,mimetype="image/webp" if asset.endswith(".webp") else None)
 
     return app
 

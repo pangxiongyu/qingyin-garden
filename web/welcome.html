@@ -1,25 +1,49 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>青荫 · 城市园林绿化智慧养护系统</title>
-<link rel="icon" href="/assets/mark.svg">
-<link rel="stylesheet" href="/welcome.css">
-<script type="module" src="/welcome.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101b17">
+  <meta name="description" content="青荫城市园林绿化智慧养护系统。管理绿地、古树、养护和灌溉，查询绿地与认养公示。">
+  <title>青荫 · 城市园林绿化智慧养护系统</title>
+  <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="/assets/park-dusk-hero.webp" as="image">
+  <link rel="stylesheet" href="/welcome.css">
+  <script type="module" src="/welcome.js"></script>
 </head>
 <body>
-<main class="welcome" id="welcome">
-  <div class="scene" aria-hidden="true"><div class="scene-light"></div></div>
-  <header><a class="brand" href="/"><img width="37" height="37" src="/assets/mark.svg" alt="">青荫</a></header>
-  <div class="intro">
-    <h1>城市园林绿化<br>智慧养护系统</h1>
-    <p>管理城市绿地、古树名木和养护作业，查看认养项目与履约公示。</p>
-    <div class="entry">
-      <a class="primary" href="/workspace/">进入工作台 <span aria-hidden="true">→</span></a>
-      <a href="/workspace/#/public">绿地与认养公示</a>
+  <main class="welcome" id="welcome">
+    <div class="scene" aria-hidden="true">
+      <div class="scene-photo scene-base"></div>
+      <div class="scene-light"><div class="scene-photo"></div></div>
+      <div class="scene-scrim"></div>
     </div>
-  </div>
-</main>
+
+    <header class="hero-header">
+      <a class="brand" href="/">
+        <img width="40" height="40" src="/assets/mark.svg" alt="">
+        <span>青荫</span>
+      </a>
+    </header>
+
+    <h1 class="hero-heading">
+      <span class="heading-serif">城市园林绿化</span>
+      <span class="heading-sans">智慧养护系统</span>
+    </h1>
+
+    <footer class="hero-footer">
+      <p class="hero-description">建立绿地和古树档案，跟进养护工单、病虫害与灌溉。</p>
+      <nav class="hero-entry" aria-label="进入青荫">
+        <a class="primary" href="/workspace/">
+          进入工作台
+          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><use href="/assets/icons.svg#arrow-right"></use></svg>
+        </a>
+        <a class="secondary" href="/workspace/#/public">
+          绿地与认养公示
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><use href="/assets/icons.svg#arrow-up-right"></use></svg>
+        </a>
+      </nav>
+    </footer>
+  </main>
 </body>
 </html>
