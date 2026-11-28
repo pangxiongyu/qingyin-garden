@@ -98,6 +98,48 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.sql("SELECT rework_of_id FROM work_orders WHERE id=%s",(rework,))[0]["rework_of_id"],order)
         self.assertEqual(self.sql("SELECT status FROM work_orders WHERE id=%s",(order,))[0]["status"],"已作废")
 
+    def test_work_order_form_and_plan_validation(self):
+        self.sign_in("admin")
+        form = self.client.get("/api/modules/work_orders/form")
+        self.assertEqual(form.status_code, 200, form.json)
+        fields = {field["key"]: field for field in form.json["fields"]}
+        plans = {option["value"]: option for option in fields["plan_id"]["options"]}
+        self.assertEqual(plans[1], {"value":1,"label":"#1 · 清溪公园 · 修剪",
+                                   "green_site_id":1,"team_id":1,"project":"修剪"})
+        self.assertNotIn(12, plans)
+        self.assertEqual(
+            next(option["organization_id"] for option in fields["green_site_id"]["options"] if option["value"]==1),
+            next(option["organization_id"] for option in fields["team_id"]["options"] if option["value"]==1),
+        )
+
+        self.sign_in("manager")
+        due = at(timedelta(days=4))
+        order = {"plan_id":1,"green_site_id":1,"team_id":1,"project":"修剪","due_at":due}
+        for key, value, message in (("green_site_id",2,"属于清溪公园"),
+                                    ("team_id",2,"养护班组是清溪公园养护班组"),
+                                    ("project","除草","作业类型是「修剪」")):
+            with self.subTest(key=key):
+                result = self.client.post("/api/modules/work_orders", json={**order,key:value})
+                self.assertEqual(result.status_code, 409, result.json)
+                self.assertIn(message, result.json["error"])
+        created = self.add("work_orders", order)
+        self.assertEqual(self.sql("SELECT plan_id FROM work_orders WHERE id=%s",(created,))[0]["plan_id"], 1)
+        self.add("work_orders", {**order,"plan_id":None,"green_site_id":2},409)
+        temporary = self.add("work_orders", {**order,"plan_id":None,"green_site_id":2,"team_id":2})
+        self.assertIsNone(self.sql("SELECT plan_id FROM work_orders WHERE id=%s",(temporary,))[0]["plan_id"])
+
+        new_plan = self.add("plans", {"green_site_id":1,"team_id":1,"project":"修剪","cycle":"周","hours":"2"})
+        self.action("plans",new_plan,"review",{"decision":"通过"})
+        stale = self.client.get("/api/modules/work_orders/form")
+        self.assertIn(new_plan, [plan["value"] for plan in stale.json["fields"][0]["options"]])
+        self.action("plans",new_plan,"stop")
+        result = self.client.post("/api/modules/work_orders", json={**order,"plan_id":new_plan})
+        self.assertEqual(result.status_code,409,result.json)
+        self.assertIn("该养护计划已停用",result.json["error"])
+        fresh = self.client.get("/api/modules/work_orders/form")
+        self.assertNotIn(new_plan, [plan["value"] for plan in fresh.json["fields"][0]["options"]])
+        self.assertFalse(self.sql("SELECT id FROM work_orders WHERE plan_id=%s",(new_plan,)))
+
     def test_monitoring_treatment_and_alert(self):
         self.sign_in("pest")
         observed=self.add("monitoring",{"green_site_id":1,"plant_id":1,"pest_id":1,

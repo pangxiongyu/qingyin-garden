@@ -311,7 +311,8 @@ def create_app():
                 raise Problem("需要已确认、未执行的有效建议。",409)
             measurement=raw_record("moisture_readings",advice["moisture_reading_id"])
             preset={"advice_id":source_id,"facility_id":measurement["facility_id"]}
-        return jsonify(fields=[{**field_spec(f,preset.get(f.key)),"locked":f.key in preset} for f in editable_fields(key)])
+        return jsonify(fields=[{**field_spec(f,preset.get(f.key),work_order=key=="work_orders"),"locked":f.key in preset}
+                               for f in editable_fields(key)])
 
     @app.get("/api/modules/<key>/<int:row_id>/form")
     def edit_form(key,row_id):

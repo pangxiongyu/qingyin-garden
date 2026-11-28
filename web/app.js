@@ -249,7 +249,7 @@ function account() {
   overlay("当前账号",`<div class="profile"><i class="avatar">${icon("user-round")}</i><div><b>${esc(state.boot.user.name)}</b>
     <p>${esc(roleName())}</p></div></div><div class="form-footer">${btn("退出登录","data-logout","log-out")}</div>`,"form-dialog");
 }
-function field(f) {
+function field(f, emptyLabel = "请选择") {
   const value=esc(f.value??"");
   const required=f.required?"required":"";
   const key=esc(f.key);
@@ -260,7 +260,7 @@ function field(f) {
   }
   let control;
   if (f.type==="select") {
-    control=`<select name="${key}" ${required}><option value="">请选择</option>${f.options.map(o=>`<option value="${esc(o.value)}" ${String(o.value)===String(f.value)?"selected":""}>${esc(o.label)}</option>`).join("")}</select>`;
+    control=`<select name="${key}" ${required}><option value="">${esc(emptyLabel)}</option>${f.options.map(o=>`<option value="${esc(o.value)}" ${String(o.value)===String(f.value)?"selected":""}>${esc(o.label)}</option>`).join("")}</select>`;
   } else if (f.type==="textarea"||f.type==="json") {
     control=`<textarea name="${key}" rows="${f.type==="json"?4:3}" ${required}>${value}</textarea>`;
   } else if (f.type==="bool") {
@@ -273,6 +273,35 @@ function field(f) {
   }
   return `<label class="field${["textarea","json"].includes(f.type)?" wide":""}"><span>${esc(f.label)}</span>${control}</label>`;
 }
+const orderPlanFields = ["green_site_id", "team_id", "project"];
+
+function syncOrderForm(form, fields) {
+  const {plan_id: source, green_site_id: site, team_id: team, project} = form.elements;
+  const options = Object.fromEntries(fields.map(field => [field.key, field.options]));
+  const plan = options.plan_id.find(option => String(option.value) === source.value);
+  if (plan) {
+    site.value = plan.green_site_id;
+    project.value = plan.project;
+  }
+
+  const selectedSite = options.green_site_id.find(option => String(option.value) === site.value);
+  const availableTeams = selectedSite ? options.team_id.filter(option =>
+    option.organization_id === selectedSite.organization_id || option.value === plan?.team_id
+  ) : [];
+  const selectedTeam = plan ? String(plan.team_id) : team.value;
+  const placeholder = selectedSite ? (availableTeams.length ? "请选择" : "该绿地暂无可选班组") : "请先选择绿地";
+  team.replaceChildren(new Option(placeholder, ""), ...availableTeams.map(option => new Option(option.label, option.value)));
+  if (availableTeams.some(option => String(option.value) === selectedTeam)) team.value = selectedTeam;
+
+  for (const key of orderPlanFields) {
+    const control = form.elements[key];
+    control.disabled = Boolean(plan);
+    if (plan) control.setAttribute("aria-describedby", "work-order-plan-note");
+    else control.removeAttribute("aria-describedby");
+  }
+  $("#work-order-plan-note", form).hidden = !plan;
+}
+
 async function showForm(path,method,title) {
   const version=++modalVersion;
   overlay("正在读取",'<p class="loading">正在准备表单…</p>',"form-dialog");
@@ -280,9 +309,13 @@ async function showForm(path,method,title) {
     const data=await api(path);
     if (version!==modalVersion||!$("#overlay").open) return;
     activeForm = {url:path.split("?")[0].replace(/\/form$/,""),method,fields:data.fields};
-    overlay(data.label||title,`<form id="record-form"><div class="form-grid">${data.fields.map(field).join("")}</div>
+    const workOrder = method === "POST" && activeForm.url === "modules/work_orders";
+    const fields = data.fields.map(f => field(f, workOrder && f.key === "plan_id" ? "无来源计划（临时工单）" : undefined));
+    if (workOrder) fields.splice(-1, 0, '<p id="work-order-plan-note" class="field-help" hidden>以上信息来自所选计划。更换计划可更新这三项。</p>');
+    overlay(data.label||title,`<form id="record-form" ${workOrder ? "data-work-order" : ""}><div class="form-grid">${fields.join("")}</div>
       ${data.fields.length?"":"<p>确认执行此操作？</p>"}<p class="form-error" role="alert" hidden></p>
       <div class="form-footer">${btn("取消","data-close")}<button class="btn primary" type="submit">确认提交</button></div></form>`,"form-dialog");
+    if (workOrder) syncOrderForm($("#record-form"), data.fields);
   } catch(error) { if(version===modalVersion&&$("#overlay").open) overlay("无法读取表单",`<p role="alert">${esc(error.message)}</p>`); }
 }
 async function detail(key,id) {
@@ -433,6 +466,9 @@ document.addEventListener("submit",async event=>{
     if (form.id==="login-form") {
       await api("login",values); close(); await start(); return;
     }
+    if (form.hasAttribute("data-work-order") && values.plan_id) {
+      for (const key of orderPlanFields) values[key] = form.elements[key].value;
+    }
     for (const f of command.fields.filter(field=>field.type==="image")) {
       const file=values[f.key];
       if (!file?.size) {delete values[f.key]; continue;}
@@ -448,6 +484,11 @@ document.addEventListener("submit",async event=>{
   finally { button.disabled=false; }
 });
 document.addEventListener("change",async event=>{
+  const orderForm = event.target.form;
+  if (orderForm?.hasAttribute("data-work-order") && ["plan_id", "green_site_id"].includes(event.target.name)) {
+    syncOrderForm(orderForm, activeForm.fields);
+    $(".form-error", orderForm).hidden = true;
+  }
   if (event.target.id === "report-select") {
     state.pageNo = 1;
     history.replaceState(null, "", reportLink(event.target.value));

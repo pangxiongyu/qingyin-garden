@@ -129,7 +129,7 @@ def rendered(meta,row,summary=False):
         result[field.key] = scalar(value)
     return result
 
-def field_spec(field, current=None):
+def field_spec(field, current=None, *, work_order=False):
     value = scalar(current)
     if value and field.kind == "datetime-local":
         value = str(value).replace(" ","T")[:16]
@@ -142,8 +142,14 @@ def field_spec(field, current=None):
         if field.ref=="irrigation_advice":
             select += " AND t.status='已确认' AND t.volume>0"
         expression = LABEL_SELECTS.get(field.ref,"CONCAT('#',t.id)")
-        options = [{"value":x["id"],"label":x["label"]} for x in
-                   query(f"SELECT t.id,{expression} AS label {select} ORDER BY t.id DESC",values)]
+        extra = ""
+        if work_order and field.ref=="plans":
+            select += " AND t.status='有效'"
+            expression = "CONCAT('#',t.id,' · ',g.name,' · ',t.project)"
+            extra = ",t.green_site_id,t.team_id,t.project"
+        elif work_order and field.ref in ("green_sites","teams"):
+            extra = ",t.organization_id"
+        options = query(f"SELECT t.id AS value,{expression} AS label{extra} {select} ORDER BY t.id DESC",values)
     elif field.choices:
         options = [{"value":x,"label":ROLES.get(x,x)} for x in field.choices]
     return {"key":field.key,"label":field.label,"type":field.kind,"value":value,

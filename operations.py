@@ -7,7 +7,7 @@ from flask import g
 from catalog import E, F, R, HEALTH, PROJECTS, editable_fields
 from db.core import hash_password
 from db.weather import models_for_facility
-from repository import Problem, audit, db, execute, first, insert, member, module, raw_record, update, values_for
+from repository import Problem, audit, db, execute, first, insert, label, member, module, raw_record, update, values_for
 
 NOW = lambda: datetime.now().replace(microsecond=0)
 REASON = F("note","处理说明","textarea")
@@ -88,6 +88,18 @@ def site_team(site_id,team_id):
     team = raw_record("teams",team_id)
     require(team["organization_id"]==site["organization_id"],"班组须归属该绿地的养护单位。")
 
+def validate_order_plan(values):
+    plan = raw_record("plans",values["plan_id"],lock=True)
+    require(plan["status"]!="停用","该养护计划已停用，请重新选择有效计划，或改建临时工单。")
+    require(plan["status"]=="有效","该养护计划尚未生效，请重新选择有效计划，或改建临时工单。")
+    source = f"#{plan['id']} {plan['project']}计划"
+    remedy = "请更换来源计划，或选择临时工单。"
+    if values["green_site_id"]!=plan["green_site_id"]:
+        raise Problem(f"{source}属于{label('green_sites',plan['green_site_id'])}，{remedy}",409)
+    if values["team_id"]!=plan["team_id"]:
+        raise Problem(f"{source}的养护班组是{label('teams',plan['team_id'])}，{remedy}",409)
+    require(values["project"]==plan["project"],f"{source}的作业类型是「{plan['project']}」，{remedy}")
+
 def validate_account(values):
     if values["role"]=="public":
         require(not values["organization_id"] and not values["team_id"],"公众账号无需归属机构或班组。")
@@ -116,13 +128,13 @@ def create_record(key,payload):
             if values["green_site_id"]:
                 site = raw_record("green_sites",values["green_site_id"])
                 require(site["organization_id"]==values["organization_id"],"古树归属须与所在绿地一致。")
-        case "plans" | "work_orders":
+        case "plans":
             site_team(values["green_site_id"],values["team_id"])
-            if key=="work_orders":
-                require(values["due_at"]>NOW(),"完成期限须晚于当前时间。")
-            if key=="work_orders" and values.get("plan_id"):
-                plan = raw_record("plans",values["plan_id"],lock=True)
-                require(plan["status"]=="有效" and plan["project"]==values["project"],"工单须来自有效计划，并与计划项目一致。")
+        case "work_orders":
+            if values["plan_id"]:
+                validate_order_plan(values)
+            site_team(values["green_site_id"],values["team_id"])
+            require(values["due_at"]>NOW(),"完成期限须晚于当前时间。")
         case "restorations":
             values["actor_id"] = actor
         case "work_logs":

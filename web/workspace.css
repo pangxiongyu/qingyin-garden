@@ -244,6 +244,17 @@ body.workspace-mode {
 .workspace-mode .search input { background: transparent; }
 .workspace-mode .search:focus-within { outline-color: var(--focus); }
 .workspace-mode .field :is(input,select,textarea):user-invalid { border-color: #a25349; }
+.workspace-mode [data-work-order] .field select:disabled {
+  background: var(--soft);
+  color: var(--ink);
+  cursor: default;
+  opacity: 1;
+}
+.workspace-mode [data-work-order] .field-help {
+  margin: 0;
+  color: var(--quiet);
+  font-size: .85rem;
+}
 .workspace-mode :is(.form-error,.warning) { background: #fcf0ed; color: #8c493e; }
 .workspace-mode .records table { border-collapse: separate; border-spacing: 0; }
 .workspace-mode th { background: #f3f1ea; color: #555044; }
