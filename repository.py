@@ -59,6 +59,11 @@ def scope(organization="", owner="", team=""):
 
 def source(key, meta):
     clause, values = scope(meta.organization, meta.owner, meta.team)
+    if key=="ingestion_events":
+        if member("pest"):
+            clause += " AND (t.source='AI识别' OR t.kind='植保监测')"
+        elif member("facility"):
+            clause += " AND (t.source IN ('设备','气象接入') OR t.kind='土壤含水率')"
     if key == "notices":
         visible = []
         for kind, related in NOTICE_ORIGINS.items():

@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 from db.core import transaction
+from db.ingestion import record_moisture
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 SOIL = "soil_moisture_0_to_1cm"
@@ -75,12 +76,16 @@ def write_reading(facility_id, moisture, rain, measured_at, source, *, connectio
                        WHERE facility_id=%s AND measured_at=%s""", (facility_id,measured_at))
         existing = cur.fetchone()
         if existing:
+            if source=="气象接入" and existing["source"]!=source:
+                record_moisture(cur,None,facility_id,moisture,rain,measured_at,source)
             if source == "气象接入" or (existing["source"] == source and existing["moisture"] == moisture):
                 return existing["id"], False
             raise WeatherError("同一设施该时刻已有墒情记录。",409)
         cur.execute("""INSERT INTO moisture_readings(facility_id,moisture,forecast_rain,measured_at,source)
                        VALUES(%s,%s,%s,%s,%s)""", (facility_id,moisture,rain,measured_at,source))
-        return cur.lastrowid, True
+        record_id = cur.lastrowid
+        record_moisture(cur,record_id,facility_id,moisture,rain,measured_at,source)
+        return record_id, True
 
 
 def models_for_facility(facility_id, *, connection=None):

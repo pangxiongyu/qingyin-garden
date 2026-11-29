@@ -318,11 +318,22 @@ async function showForm(path,method,title) {
     const fields = data.fields.map(f => field(f, workOrder && f.key === "plan_id" ? "无来源计划（临时工单）" : undefined));
     if (workOrder) fields.splice(-1, 0, '<p id="work-order-plan-note" class="field-help" hidden>以上信息来自所选计划。更换计划可更新这三项。</p>');
     overlay(data.label||title,`<form id="record-form" ${workOrder ? "data-work-order" : ""}><div class="form-grid">${fields.join("")}</div>
-      ${data.fields.length?"":"<p>确认执行此操作？</p>"}<p class="form-error" role="alert" hidden></p>
+      ${data.hint ? `<p>${esc(data.hint)}</p>` : data.fields.length ? "" : "<p>确认执行此操作？</p>"}
+      <p class="form-error" role="alert" hidden></p>
       <div class="form-footer">${btn("取消","data-close")}<button class="btn primary" type="submit">确认提交</button></div></form>`,"form-dialog");
     if (workOrder) syncOrderForm($("#record-form"), data.fields);
   } catch(error) { if(version===modalVersion&&$("#overlay").open) overlay("无法读取表单",`<p role="alert">${esc(error.message)}</p>`); }
 }
+function detailValue(key, f) {
+  if (f.type === "image" && f.value) {
+    return `<a class="text-link" href="${esc(f.value)}" target="_blank" rel="noopener">查看现场照片</a>`;
+  }
+  if (key === "ingestion_events" && f.type === "json") {
+    return `<pre class="ingestion-payload">${esc(JSON.stringify(JSON.parse(f.value), null, 2))}</pre>`;
+  }
+  return esc(display(cleanValue(f.value)));
+}
+
 async function detail(key,id) {
   const version=++modalVersion;
   const terrain = key === "green_sites" || key === "ancient_trees";
@@ -344,9 +355,7 @@ async function detail(key,id) {
     overlay(d.label+" · "+d.title,`
      ${buttons.length?'<div class="detail-actions">'+buttons.join("")+"</div>":""}
      <div class="detail-layout ${historyPanel ? "has-history" : ""}">
-       <section><dl class="field-list">${d.fields.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${f.type==="image"&&f.value
-         ?`<a class="text-link" href="${esc(f.value)}" target="_blank" rel="noopener">查看现场照片</a>`
-         :esc(display(cleanValue(f.value)))}</dd></div>`).join("")}</dl></section>
+       <section><dl class="field-list">${d.fields.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${detailValue(key, f)}</dd></div>`).join("")}</dl></section>
        ${historyPanel}
      </div>`,mode,"记录编号 #"+id);
   } catch(error) { if(version===modalVersion&&$("#overlay").open) overlay("无法读取记录",`<p role="alert">${esc(error.message)}</p>`); }
@@ -466,7 +475,9 @@ document.addEventListener("submit",async event=>{
   const button=$("[type=submit]",form), error=$(".form-error",form);
   if (!button||button.disabled) return;
   const command=activeForm;
+  const identify = form.id === "record-form" && command?.url.endsWith("/actions/identify");
   button.disabled=true; error.hidden=true;
+  if (identify) button.textContent = "正在识别…";
   try {
     if (form.id==="login-form") {
       await api("login",values); close(); await start(); return;
@@ -484,9 +495,15 @@ document.addEventListener("submit",async event=>{
       values[f.key]=photo.path;
     }
     const result=await api(command.url,values,command.method);
+    if (!form.isConnected) return;
+    if (result.checkout_url) { location.assign(result.checkout_url); return; }
+    if (result.open_record) { await detail(result.open_record.module, result.open_record.id); return; }
     close(); toast(result.rework_id?`已创建返工工单 #${result.rework_id}`:result.message); await render();
   } catch(problem) { error.textContent=problem.message;error.hidden=false; }
-  finally { button.disabled=false; }
+  finally {
+    button.disabled=false;
+    if (identify) button.textContent = "确认提交";
+  }
 });
 document.addEventListener("change",async event=>{
   const orderForm = event.target.form;

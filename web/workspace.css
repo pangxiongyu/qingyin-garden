@@ -451,6 +451,7 @@ body.workspace-mode {
 .workspace-mode .detail-layout h3 { margin: 0 0 .6rem; color: #484438; font-size: 1rem; }
 .workspace-mode .detail-history { border-inline-start: 1px solid #e9e4d7; padding-inline-start: 1.05rem; }
 .workspace-mode .field-list > div { border-bottom-color: #ebe8df; gap: .5rem; }
+.workspace-mode .ingestion-payload { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .workspace-mode .timeline { padding: 0; list-style: none; border-inline-start: 1px solid #ded9cb; margin-inline-start: .25rem; }
 .workspace-mode .timeline li { position: relative; padding-inline-start: .8rem; overflow-wrap: anywhere; }
 .workspace-mode .timeline li::before {

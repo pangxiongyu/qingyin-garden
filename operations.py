@@ -7,6 +7,7 @@ from flask import g
 from catalog import E, F, R, HEALTH, PROJECTS, editable_fields
 from db.core import hash_password
 from db.weather import models_for_facility
+from integrations import checkout, identify_monitoring, prepare_payment, review_event, store_manual, sync_manual_review
 from repository import Problem, audit, db, execute, first, insert, label, member, module, raw_record, update, values_for
 
 NOW = lambda: datetime.now().replace(microsecond=0)
@@ -36,6 +37,7 @@ ACTIONS = {
         ("inspect","登记验收",MANAGEMENT,"已完工",(E("decision","验收结论","通过 返工"),REASON,F("due_at","返工完成期限","datetime-local",optional=True))),
         ("void","作废工单",MANAGEMENT,"待派单 已派单",(REASON,))],
     "monitoring": [
+        ("identify","用 DeepSeek 识别照片","admin pest",None,()),
         ("review","审核监测","admin pest","待审核",(REVIEW,))],
     "treatment_plans": [
         ("review","审核防治方案",MANAGEMENT,"待审核",(REVIEW,REASON))],
@@ -52,6 +54,11 @@ ACTIONS = {
         ("review","审核申请",MANAGEMENT,"待审核",(REVIEW,REASON))],
     "agreements": [
         ("publish","发布认养公示",MANAGEMENT,"未公示",())],
+    "adoption_payments": [
+        ("checkout","前往 Stripe 支付","public","待支付",())],
+    "ingestion_events": [
+        ("quality_review","核验接入记录","admin manager pest","待核验",
+         (E("status","核验结论","已核验 异常"),REASON))],
     "feedback": [
         ("receive","受理并派发",MANAGEMENT,"待受理",(REASON,)),
         ("handle","登记处理",MANAGEMENT,"处理中",(REASON,)),
@@ -77,6 +84,10 @@ def actions_for(key,row):
             (item[3] is None or row.get("status") in item[3].split()) and
             (item[0]!="evaluate" or not row["reviewed_at"]) and
             (item[0]!="repair" or (row["handling"]=="转维修" and not row["completed_at"])) and
+            (item[0]!="identify" or bool(row["image"])) and
+            (item[0]!="quality_review" or
+             (row["source"]=="AI识别" and member("admin pest")) or
+             (row["source"]=="城管平台" and member(MANAGEMENT))) and
             (key!="users" or row["id"]!=g.user["id"])]
 
 def require(condition,message):
@@ -209,6 +220,9 @@ def create_record(key,payload):
             require(agreement["signed_at"]<=values["fulfilled_at"]<=NOW(),"履约时间须在签约后且不晚于当前时间。")
             values["reviewer_id"] = actor
     row_id = insert(key,values)
+    if key=="agreements":
+        prepare_payment(row_id,values["amount"])
+    store_manual(key,row_id,values)
     audit(key,row_id,"新增",values)
     return row_id
 
@@ -225,6 +239,13 @@ def edit_record(key,row_id,payload):
     audit(key,row_id,"编辑",values)
 
 def perform(key,row_id,action_id,payload):
+    if key=="monitoring" and action_id=="identify":
+        row = raw_record(key,row_id)
+        if not any(a[0]==action_id for a in actions_for(key,row)):
+            raise Problem("当前账号或记录不允许执行照片识别。",403)
+        event_id = identify_monitoring(row_id)
+        return {"id":event_id,"message":"识别结果已入库，等待核验。",
+                "open_record":{"module":"ingestion_events","id":event_id}}
     if key=="facilities" and action_id=="sync_weather":
         row = raw_record(key,row_id)
         if not any(a[0]==action_id for a in actions_for(key,row)):
@@ -300,7 +321,9 @@ def perform(key,row_id,action_id,payload):
         case "work_orders","void":
             change = {"status":"已作废","result":values["note"]}
         case "monitoring","review":
-            change = {"status":"已审核" if values["decision"]=="通过" else "驳回"}
+            passed = values["decision"]=="通过"
+            change = {"status":"已审核" if passed else "驳回"}
+            sync_manual_review(key,row_id,"已核验" if passed else "异常","来自植保监测人工审核。")
         case "treatment_plans","review":
             change = {"status":"已批准" if values["decision"]=="通过" else "驳回",
                       "review_note":values["note"],"reviewer_id":actor,"reviewed_at":now}
@@ -320,6 +343,10 @@ def perform(key,row_id,action_id,payload):
             change = {"status":values["decision"],"reviewer_id":actor,"review_note":values["note"]}
         case "agreements","publish":
             change = {"status":"已公示","published_at":now}
+        case "adoption_payments","checkout":
+            return checkout(row)
+        case "ingestion_events","quality_review":
+            change = review_event(row_id,row,values["status"],values["note"])
         case "feedback","receive" | "handle":
             site = raw_record("green_sites",row["green_site_id"])
             handling = {"feedback_id":row_id,"organization_id":site["organization_id"],"user_id":actor,"content":values["note"]}
@@ -328,6 +355,7 @@ def perform(key,row_id,action_id,payload):
             if action_id=="handle":
                 return {"id":handling_id}
             change = {"status":"处理中"}
+            sync_manual_review(key,row_id,"已核验","来件已受理，由责任单位处理。")
         case "feedback","resolve":
             change = {"status":"已办结",**values}
         case "users","access":

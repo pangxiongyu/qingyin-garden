@@ -12,6 +12,7 @@ ORDER = "admin manager crew"
 PEST = "admin pest manager"
 FACILITY = "admin facility manager"
 PUBLIC = "admin manager public"
+INTAKE = "admin manager pest facility"
 GROUPS = ("资源与古树", "养护与工单", "病虫害防治", "灌溉与设施", "公众与认养", "系统管理")
 PROJECTS = "修剪 除草 施肥 补植 保洁 防寒"
 HEALTH = "良好 一般 衰弱 濒危"
@@ -150,6 +151,11 @@ MODULES = {
         R("application_id","认养申请","applications"),F("signed_at","签订时间","datetime-local"),F("amount","协议金额","number"),
         E("cycle","履约周期","年 季"),STATE,F("published_at","公示时间",optional=True),
         org="x.organization_id",joins=AGREEMENT_JOIN,owner="a.user_id"),
+    "adoption_payments": ledger("认养支付",4,PUBLIC,"","agreement_id amount_minor currency checkout_mode status paid_at",
+        R("agreement_id","认养协议","agreements"),F("order_ref","订单号"),F("amount_minor","金额（分）","int"),
+        F("currency","币种"),F("checkout_mode","支付模式",optional=True),STATE,F("paid_at","支付时间",optional=True),
+        org="x.organization_id",owner="a.user_id",
+        joins="JOIN agreements z ON z.id=t.agreement_id JOIN applications a ON a.id=z.application_id JOIN v_adoption_objects x ON x.id=a.adoption_target_id"),
     "fulfillments": ledger("认养履约",4,PUBLIC,"admin manager","agreement_id period fulfilled_at method content",
         R("agreement_id","认养协议","agreements"),F("period","履约期次","int"),F("fulfilled_at","履约时间","datetime-local"),
         E("method","履约方式","资金 物资 志愿服务"),F("content","履约内容","textarea"),R("reviewer_id","确认人","users"),
@@ -180,6 +186,11 @@ MODULES = {
     "audit_log": ledger("审计日志",5,"admin","","user_id entity row_id operation created_at",
         R("user_id","操作人","users"),F("entity","数据表"),F("row_id","记录编号"),F("operation","操作"),
         F("created_at","时间"),F("changes","变更内容","json")),
+    "ingestion_events": ledger("数据接入与核验",5,INTAKE,"","source kind provider status observed_at",
+        F("source","数据来源"),F("provider","来源通道"),F("external_id","来源记录号"),F("kind","数据类型"),
+        F("status","质量状态"),F("quality_note","质量说明","textarea"),F("observed_at","采集时间"),F("received_at","接收时间"),
+        F("payload","接入数据","json"),R("reviewer_id","核验人","users",True),
+        F("reviewed_at","人工核验时间",optional=True),org="t.organization_id"),
 }
 
 READONLY = {
