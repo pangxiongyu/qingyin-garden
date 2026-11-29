@@ -193,11 +193,14 @@ class WorkflowTests(unittest.TestCase):
         proposal={"name":"清溪公园","type":"公园绿地","area":"3390.00","district":"云台区",
                   "grade":"一级","longitude":"116.235","latitude":"39.858","built_year":2001,"organization_id":4}
         change=self.action("green_sites",1,"propose",proposal)["id"]
-        self.sign_in("manager")
-        self.action("site_changes",change,"review",{"decision":"通过"})
+        for module, pending_id in (("site_changes",change),("restorations",3)):
+            review_path=f"/api/modules/{module}/{pending_id}/actions/review"
+            self.assertEqual(self.client.get(review_path).status_code,200)
+            self.action(module,pending_id,"review",{"decision":"通过"})
+            outside_path=f"/api/modules/{module}/9/actions/review"
+            self.assertEqual(self.client.get(outside_path).status_code,404)
+            self.action(module,9,"review",{"decision":"通过"},status=404)
         self.assertEqual(str(self.sql("SELECT area FROM green_sites WHERE id=1")[0]["area"]),"3390.00")
-        self.action("restorations",3,"review",{"decision":"通过"})
-        self.sign_in("resource")
         self.action("restorations",3,"restore",{"implementation":"补充覆盖并监测根区","result_health":"一般"})
         self.assertEqual(self.sql("SELECT health FROM ancient_trees WHERE id=3")[0]["health"],"一般")
 

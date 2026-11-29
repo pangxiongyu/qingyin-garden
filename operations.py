@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 
 from flask import g
-from catalog import E, F, R, HEALTH, PROJECTS, editable_fields
+from catalog import E, F, R, HEALTH, PROJECTS, RESOURCE, editable_fields
 from db.core import hash_password
 from db.weather import models_for_facility
 from integrations import checkout, identify_monitoring, prepare_payment, review_event, store_manual, sync_manual_review
@@ -21,9 +21,9 @@ ACTIONS = {
     "green_sites": [
         ("propose","提交绿地变更","admin resource manager",None,())],
     "site_changes": [
-        ("review","审核变更",MANAGEMENT,"待审核",(REVIEW,))],
+        ("review","审核变更",RESOURCE,"待审核",(REVIEW,))],
     "restorations": [
-        ("review","审核复壮方案",MANAGEMENT,"待审核",(REVIEW,)),
+        ("review","审核复壮方案",RESOURCE,"待审核",(REVIEW,)),
         ("restore","登记复壮实施","admin resource","已批准",
          (F("implementation","实施记录","textarea"),E("result_health","复壮后状况",HEALTH)))],
     "plans": [
