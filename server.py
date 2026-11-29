@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent
 COOKIE = "garden_session"
 IDLE = 1800
 LIFETIME = 28800
+PENDING_ORDER_FILTER = " AND t.status IN ('待派单','已派单','作业中','已完工')"
 REPORTS = {
     "v_resource_annual": ("年度绿地与古树资源",RESOURCE,"built_year grade sites area ancient_count"),
     "v_ancient_health": ("古树健康档案",RESOURCE,"code species age protection health site restorations"),
@@ -199,6 +200,9 @@ def create_app():
         meta = module(key)
         page = max(1,request.args.get("page",1,type=int))
         select,params = source(key,meta)
+        pending_orders = key=="work_orders" and request.args.get("preset")=="queue"
+        if pending_orders:
+            select += PENDING_ORDER_FILTER
         q = request.args.get("q","").strip()[:80]
         selected = request.args.get("status","")
         status_field = next((f for f in meta.fields if f.key=="status"),None)
@@ -219,7 +223,8 @@ def create_app():
         size = min(12,max(1,request.args.get("size",12,type=int)))
         page = min(page,max(1,(count+size-1)//size))
         extra = ",x.name" if key=="adoption_targets" else ""
-        rows = query(f"SELECT t.*{extra} {select} ORDER BY {meta.order} LIMIT %s OFFSET %s",
+        order = "t.due_at,t.id" if pending_orders else meta.order
+        rows = query(f"SELECT t.*{extra} {select} ORDER BY {order} LIMIT %s OFFSET %s",
                      [*params,size,(page-1)*size])
         definitions = {f.key:f for f in meta.fields}
         return jsonify(label=meta.label,columns=[{"key":i,"label":definitions[i].label} for i in meta.summary],
@@ -406,7 +411,7 @@ def create_app():
                 notice_lock.release()
         overview = []
         for key, title, extra in (
-            ("green_sites","绿地台账",""),("work_orders","待处理工单"," AND t.status IN ('待派单','已派单','作业中','已完工')"),
+            ("green_sites","绿地台账",""),("work_orders","待处理工单",PENDING_ORDER_FILTER),
             ("monitoring","待审核监测"," AND t.status='待审核'"),("facilities","故障设施"," AND t.status='故障'"),
             ("applications","认养申请",""),("feedback","待办公众反馈"," AND t.status<>'已办结'"),
         ):
@@ -424,8 +429,7 @@ def create_app():
             work=clean_rows(query(projection+" ORDER BY t.due_at DESC LIMIT 5",params))
             today=clean_rows(query(projection+""" AND t.status<>'已作废' AND t.due_at>=CURRENT_DATE
                      AND t.due_at<CURRENT_DATE+INTERVAL 1 DAY ORDER BY t.due_at,t.id LIMIT 4""",params))
-            queue=clean_rows(query(projection+""" AND t.status IN ('待派单','已派单','作业中','已完工')
-                     ORDER BY t.due_at,t.id LIMIT 4""",params))
+            queue=clean_rows(query(projection+PENDING_ORDER_FILTER+" ORDER BY t.due_at,t.id LIMIT 4",params))
             rows=query(f"""SELECT DATE(t.due_at) AS day,COUNT(*) AS orders,SUM(t.status='已验收') AS accepted {select}
                  AND t.due_at>=CURRENT_DATE-INTERVAL 6 DAY AND t.due_at<CURRENT_DATE+INTERVAL 1 DAY
                  GROUP BY DATE(t.due_at)""",params)

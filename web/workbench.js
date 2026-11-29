@@ -123,7 +123,7 @@ export function dashboard(data, user, date, tab, days) {
   }).join("");
   return `<div class="workbench-home">
     <header class="desk-intro"><div class="desk-heading"><h1 id="hero-title">你好，${esc(user.name)}</h1><span class="desk-date">${esc(prettyDate(date))}</span></div>
-    <div class="hero-actions">${mod("work_orders") ? btn("查看待办", "data-todo", "arrow-right") : ""}
+    <div class="hero-actions">${mod("work_orders") ? `<a class="btn" href="${link("work_orders")}?preset=queue">查看待办 ${icon("arrow-right",16)}</a>` : ""}
       ${data.can_create_orders ? btn("新建工单", 'data-create="work_orders"', "plus", true) : ""}</div></header>
     <div class="metrics garden-metrics">${metrics}</div>
     <div class="garden-panels">

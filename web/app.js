@@ -135,12 +135,14 @@ async function render() {
   stopHomePreviews?.();
   stopHomePreviews = null;
   const key = readRoute();
-  const changed = state.route!==key;
+  const orderQueue = key === "work_orders" && routeParams().get("preset") === "queue";
+  const changed = state.route !== key || state.orderQueue !== orderQueue;
   if (changed) { state.query=""; state.status=""; state.pageNo=1; }
   state.route=key;
+  state.orderQueue = orderQueue;
   const group = key.startsWith("group/") ? key.slice(6) : "";
   const parent = mod(key)?.group;
-  const label = mod(key)?.label || pageLabels[key] || (Object.hasOwn(groups, group) ? group : "工作台");
+  const label = orderQueue ? "待办工单" : (mod(key)?.label || pageLabels[key] || (Object.hasOwn(groups, group) ? group : "工作台"));
   $("#crumb").innerHTML = `<a href="#/home" data-home-crumb>工作空间</a>${icon("chevron-right",13)}
     ${parent ? `<a href="${link("group/" + parent)}">${esc(parent)}</a>${icon("chevron-right",13)}` : ""}
     <strong aria-current="page">${esc(label)}</strong>`;
@@ -197,9 +199,12 @@ async function render() {
       loadCharts($(".garden-chart-section", main), chartDays);
     } else if (mod(key)) {
       const args=new URLSearchParams({q:state.query,status:state.status,page:state.pageNo});
+      if (orderQueue) args.set("preset", "queue");
       const data=await api("modules/"+key+"?"+args);
       if (version!==state.version) return;
-      main.innerHTML = heading(data.label,data.can_create?btn("新增记录",`data-create="${key}"`,"plus",true):"")+
+      const showAll = orderQueue ? `<a class="btn" href="${link("work_orders")}">全部工单</a>` : "";
+      const create = data.can_create ? btn("新增记录",`data-create="${key}"`,"plus",true) : "";
+      main.innerHTML = heading(orderQueue ? label : data.label,showAll+create)+
         `<section class="panel records"><form id="search-form" class="filters"><div class="filter-query">
         <label class="search">${icon("search",16)}<input name="q" aria-label="搜索台账" placeholder="搜索编号或内容" value="${esc(state.query)}"></label>
         ${data.statuses.length?`<select name="status" aria-label="状态"><option value="">全部状态</option>${data.statuses.map(s => `<option ${s===state.status?"selected":""}>${esc(s)}</option>`).join("")}</select>`:""}
@@ -424,7 +429,7 @@ document.addEventListener("click",async event=>{
         }
       }
     }
-    else if (data.schedule || "todo" in data) changeSchedule(data.schedule || "queue", true);
+    else if (data.schedule) changeSchedule(data.schedule, true);
     else if (data.inboxFilter) {
       inboxFilter = data.inboxFilter; state.pageNo = 1;
       await render();

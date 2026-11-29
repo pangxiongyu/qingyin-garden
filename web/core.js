@@ -3,6 +3,7 @@ export const state = {
   dash: null,
   page: null,
   route: "home",
+  orderQueue: false,
   version: 0,
   tab: null,
   query: "",

@@ -98,6 +98,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.sql("SELECT rework_of_id FROM work_orders WHERE id=%s",(rework,))[0]["rework_of_id"],order)
         self.assertEqual(self.sql("SELECT status FROM work_orders WHERE id=%s",(order,))[0]["status"],"已作废")
 
+    def test_pending_order_list_matches_dashboard_and_account_scope(self):
+        self.sign_in("admin")
+        dashboard = self.client.get("/api/dashboard").json
+        queue_url = "/api/modules/work_orders?preset=queue"
+        first_page = self.client.get(queue_url).json
+        self.assertTrue(first_page["rows"])
+        self.assertEqual(first_page["total"], next(
+            metric["n"] for metric in dashboard["metrics"] if metric["id"]=="work_orders"))
+        self.assertEqual([row["id"] for row in first_page["rows"][:len(dashboard["queue"])]],
+                         [row["id"] for row in dashboard["queue"]])
+        self.assertFalse({"已验收","已作废"} & set(first_page["statuses"]))
+        self.assertEqual(self.client.get(queue_url+"&status=已验收").json["total"],0)
+        self.assertGreater(self.client.get("/api/modules/work_orders").json["total"],first_page["total"])
+
+        self.sign_in("crew")
+        crew_queue = self.client.get(queue_url).json
+        self.assertTrue(crew_queue["rows"])
+        self.assertTrue(all(row["team_id"]=="清溪公园养护班组" for row in crew_queue["rows"]))
+        self.assertLess(crew_queue["total"],first_page["total"])
+
     def test_work_order_form_and_plan_validation(self):
         self.sign_in("admin")
         form = self.client.get("/api/modules/work_orders/form")
