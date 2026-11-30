@@ -13,7 +13,6 @@ DROP TRIGGER IF EXISTS agreement_approved;
 DROP TRIGGER IF EXISTS feedback_closed;
 DROP TRIGGER IF EXISTS irrigation_suggestion;
 DROP TRIGGER IF EXISTS treatment_plan_executed;
-DROP TRIGGER IF EXISTS irrigation_advice_guard;
 DROP TRIGGER IF EXISTS irrigation_advice_executed;
 DROP TRIGGER IF EXISTS fulfillment_notice_resolved;
 
@@ -129,15 +128,6 @@ BEGIN
  ELSE SET suggested=covered*rule_value(org,'单位灌水',0.003), reason_text='墒情偏低且降雨不足，按覆盖面积估算';
  END IF;
  INSERT INTO irrigation_advice(moisture_reading_id,volume,reason) VALUES(NEW.id,suggested,reason_text);
-END//
-
-CREATE TRIGGER irrigation_advice_guard BEFORE INSERT ON irrigation FOR EACH ROW
-BEGIN
- IF NEW.advice_id IS NOT NULL AND NOT EXISTS(
-   SELECT 1 FROM irrigation_advice a JOIN moisture_readings m ON m.id=a.moisture_reading_id
-   WHERE a.id=NEW.advice_id AND a.status='已确认' AND a.volume>0 AND m.facility_id=NEW.facility_id
-   AND NEW.started_at>=COALESCE(a.confirmed_at,m.measured_at)
- ) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='灌溉须匹配同一设施的已确认建议，且开始时间须在确认之后'; END IF;
 END//
 
 CREATE TRIGGER irrigation_advice_executed AFTER INSERT ON irrigation FOR EACH ROW

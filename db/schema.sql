@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS inspections (
  cost DECIMAL(10,2) NULL CHECK(cost>=0), completed_at DATETIME NULL,
  FOREIGN KEY(facility_id) REFERENCES facilities(id), FOREIGN KEY(inspector_id) REFERENCES users(id),
  CHECK(handling='无需处理' OR problem IS NOT NULL),
+ CONSTRAINT ck_inspection_repair_reason CHECK(
+  handling<>'转维修' OR (problem IS NOT NULL AND NOT REGEXP_LIKE(problem,'^[[:space:]]*$'))),
  CHECK(completed_at IS NULL OR (completed_at>=inspected_at AND (handling<>'转维修' OR cost IS NOT NULL))),
  INDEX(facility_id,handling,completed_at)
 );
@@ -144,6 +146,8 @@ CREATE TABLE IF NOT EXISTS irrigation_advice (
  id INT AUTO_INCREMENT PRIMARY KEY, moisture_reading_id INT NOT NULL UNIQUE, volume DECIMAL(12,3) NOT NULL CHECK(volume>=0),
  reason VARCHAR(220) NOT NULL, status ENUM('待确认','已确认','不执行','已执行') NOT NULL DEFAULT '待确认',
  reviewer_id INT NULL, confirmed_at DATETIME NULL,
+ CONSTRAINT ck_irrigation_confirmation CHECK(
+  status NOT IN ('已确认','已执行') OR (reviewer_id IS NOT NULL AND confirmed_at IS NOT NULL)),
  FOREIGN KEY(moisture_reading_id) REFERENCES moisture_readings(id), FOREIGN KEY(reviewer_id) REFERENCES users(id)
 );
 CREATE TABLE IF NOT EXISTS irrigation (
