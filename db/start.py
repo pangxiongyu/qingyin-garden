@@ -41,6 +41,14 @@ def invoke_sql(source, *, schema=DATABASE, port=None):
     subprocess.run(args, input=source, env={**os.environ, 'MYSQL_PWD':config()['root']},
                    check=True, creationflags=HIDDEN)
 
+def routine_sections():
+    source = (ROOT/'db'/'routines.sql').read_bytes()
+    core, separator, guards = source.partition(b'-- BEGIN IRRIGATION V6 GUARDS')
+    if not separator or not core.strip() or not guards.strip():
+        raise RuntimeError('routines.sql 缺少灌溉 v6 守卫分区。')
+    return core, guards
+
+
 def migrate_v4():
     # MySQL 8 lacks ADD COLUMN IF NOT EXISTS. One atomic ALTER per table
     # makes an interrupted upgrade safe to retry.
@@ -60,8 +68,8 @@ def migrate_v4():
                            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND COLUMN_NAME=%s""", (table,column))
             if not cur.fetchone():
                 cur.execute(statement)
-    for name in ('views.sql','routines.sql'):
-        invoke_sql((ROOT/'db'/name).read_bytes())
+    invoke_sql((ROOT/'db'/'views.sql').read_bytes())
+    invoke_sql(routine_sections()[0])
 
 
 IRRIGATION_CHECKS = (
@@ -126,8 +134,8 @@ def irrigation_object_state(cur, spec, ddl, definer):
 
 
 def irrigation_statements():
-    # This file owns exactly three standalone CREATEs. The Python driver sends each separately.
-    script = (ROOT/'db'/'irrigation_guards.sql').read_text(encoding='utf-8').strip()
+    # Keep guards out of the bulk load so v6 can install and verify each object.
+    script = routine_sections()[1].decode('utf-8').replace('\r\n', '\n').strip()
     prefix, suffix = 'DELIMITER //\n', 'DELIMITER ;'
     if not script.startswith(prefix) or not script.endswith(suffix):
         raise RuntimeError('灌溉 v6 SQL 缺少脚本分隔符。')
@@ -283,8 +291,9 @@ def start():
         return
     fresh = not (RUNTIME/'schema-ready-v2').exists()
     if fresh:
-        for name in ('schema.sql','views.sql','routines.sql'):
+        for name in ('schema.sql','views.sql'):
             invoke_sql((ROOT/'db'/name).read_bytes())
+        invoke_sql(routine_sections()[0])
         migrate_irrigation()
         from db.seed import seed
         seed()
