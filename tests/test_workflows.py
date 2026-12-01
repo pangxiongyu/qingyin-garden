@@ -8,8 +8,10 @@ from io import BytesIO
 import json
 import os
 from time import time
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
+from pymysql import MySQLError
 
 from db.core import PASSWORD_SCHEME, connect, transaction, verify_password
 from db.repair_demo import repair_demo
@@ -501,6 +503,81 @@ class WorkflowTests(unittest.TestCase):
                            if r["module"]=="irrigation"])
         self.add("irrigation",{**watering,"started_at":at(timedelta(minutes=-18)),
                               "ended_at":at(timedelta(minutes=-9))},409)
+
+    def test_irrigation_import_guards_and_rollback(self):
+        insert = """INSERT INTO irrigation(facility_id,started_at,ended_at,method,volume,source,user_id)
+                    VALUES (%s,%s,%s,'阶段06测试',1,'再生水',5)"""
+        window = ("2000-01-02 08:00:00", "2000-01-02 09:00:00")
+        with connect() as connection, connection.cursor() as cursor:
+            cursor.execute(insert, (1, *window))
+            retained_id = cursor.lastrowid
+            cursor.execute(insert, (1, window[1], "2000-01-02 10:00:00"))
+            with self.assertRaisesRegex(MySQLError, "灌溉时段已有记录"):
+                cursor.execute(insert, (1, *window))
+            cursor.execute("SELECT id FROM irrigation WHERE facility_id=1 AND method='阶段06测试'")
+            self.assertEqual(len(cursor.fetchall()), 2)
+            cursor.execute("UPDATE facilities SET status='故障' WHERE id=1")
+            with self.assertRaisesRegex(MySQLError, "设施故障或停用"):
+                cursor.execute(insert, (1, "2000-01-03 08:00:00", "2000-01-03 09:00:00"))
+            with self.assertRaisesRegex(MySQLError, "设施故障或停用"):
+                cursor.execute("UPDATE irrigation SET ended_at='2000-01-02 08:55:00' WHERE id=%s", (retained_id,))
+            with self.assertRaisesRegex(MySQLError, "ck_inspection_repair_reason"):
+                cursor.execute("""INSERT INTO inspections(facility_id,inspected_at,inspector_id,problem,handling)
+                                  VALUES (1,'2000-01-02',5,%s,'转维修')""", (" \t\n",))
+            cursor.execute("SELECT id FROM irrigation_advice WHERE status='待确认' LIMIT 1")
+            advice_id = cursor.fetchone()["id"]
+            with self.assertRaisesRegex(MySQLError, "ck_irrigation_confirmation"):
+                cursor.execute("UPDATE irrigation_advice SET status='已确认',reviewer_id=5 WHERE id=%s", (advice_id,))
+            connection.rollback()
+        self.assertFalse(self.sql("SELECT id FROM irrigation WHERE id=%s", (retained_id,)))
+        self.assertEqual(self.sql("SELECT status FROM facilities WHERE id=1"), [{"status": "正常"}])
+
+    def test_irrigation_database_serializes_conflicting_writes(self):
+        insert = """INSERT INTO irrigation(facility_id,started_at,ended_at,method,volume,source,user_id)
+                    VALUES (1,'2000-02-10 08:00:00','2000-02-10 09:00:00','并发测试',1,'再生水',5)"""
+        ready = Event()
+        outcomes = []
+
+        def competing_insert():
+            try:
+                with connect() as connection, connection.cursor() as cursor:
+                    cursor.execute("SET SESSION innodb_lock_wait_timeout=5")
+                    cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT")
+                    cursor.execute("SELECT COUNT(*) FROM irrigation")
+                    ready.set()
+                    cursor.execute(insert)
+                    connection.rollback()
+                    outcomes.append("unexpected success")
+            except Exception as error:
+                outcomes.append(str(error))
+                ready.set()
+
+        with connect() as winner, winner.cursor() as cursor:
+            cursor.execute(insert)
+            row_id = cursor.lastrowid
+            competitor = Thread(target=competing_insert, daemon=True)
+            competitor.start()
+            self.assertTrue(ready.wait(7), "second transaction failed to open its snapshot")
+            winner.commit()
+            try:
+                competitor.join(8)
+                self.assertFalse(competitor.is_alive())
+                self.assertEqual(len(outcomes), 1)
+                self.assertIn("灌溉时段已有记录", outcomes[0])
+                self.assertEqual(self.sql("SELECT id FROM irrigation WHERE method='并发测试'"), [{"id": row_id}])
+            finally:
+                cursor.execute("DELETE FROM irrigation WHERE id=%s", (row_id,))
+                winner.commit()
+
+    def test_irrigation_role_access(self):
+        self.assertEqual(self.client.get("/api/modules/irrigation").status_code, 401)
+        self.sign_in("public")
+        self.assertEqual(self.client.get("/api/modules/irrigation").status_code, 403)
+        self.assertEqual(self.client.get("/api/reports/v_site_water").status_code, 403)
+        self.sign_in("facility")
+        self.assertEqual(self.client.get("/api/modules/irrigation").status_code, 200)
+        self.assertEqual(self.client.get("/api/reports/v_site_water").status_code, 200)
 
     def test_historical_fulfillment_notices_are_private_and_resolve_by_period(self):
         old=datetime.now()-timedelta(days=500)

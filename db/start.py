@@ -1,6 +1,7 @@
 """Create or start a project-specific MySQL 8 instance using existing binaries only."""
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -40,6 +41,14 @@ def invoke_sql(source, *, schema=DATABASE, port=None):
     subprocess.run(args, input=source, env={**os.environ, 'MYSQL_PWD':config()['root']},
                    check=True, creationflags=HIDDEN)
 
+def routine_sections():
+    source = (ROOT/'db'/'routines.sql').read_bytes()
+    core, separator, guards = source.partition(b'-- BEGIN IRRIGATION V6 GUARDS')
+    if not separator or not core.strip() or not guards.strip():
+        raise RuntimeError('routines.sql 缺少灌溉 v6 守卫分区。')
+    return core, guards
+
+
 def migrate_v4():
     # MySQL 8 lacks ADD COLUMN IF NOT EXISTS. One atomic ALTER per table
     # makes an interrupted upgrade safe to retry.
@@ -59,8 +68,167 @@ def migrate_v4():
                            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND COLUMN_NAME=%s""", (table,column))
             if not cur.fetchone():
                 cur.execute(statement)
-    for name in ('views.sql','routines.sql'):
-        invoke_sql((ROOT/'db'/name).read_bytes())
+    invoke_sql((ROOT/'db'/'views.sql').read_bytes())
+    invoke_sql(routine_sections()[0])
+
+
+IRRIGATION_CHECKS = (
+    ('inspections', 'ck_inspection_repair_reason',
+     "((handling <> '转维修') OR ((problem IS NOT NULL) AND (NOT(REGEXP_LIKE(problem,'^[[:space:]]*$')))))"),
+    ('irrigation_advice', 'ck_irrigation_confirmation',
+     "((status NOT IN ('已确认','已执行')) OR ((reviewer_id IS NOT NULL) AND (confirmed_at IS NOT NULL)))"),
+)
+IRRIGATION_OBJECTS = (
+    ('PROCEDURE', 'check_irrigation_window', 'Create Procedure'),
+    ('TRIGGER', 'irrigation_window_update', 'SQL Original Statement'),
+    ('TRIGGER', 'irrigation_window_insert_v6', 'SQL Original Statement'),
+)
+APPLICATION_ACCOUNT = "'garden_app'@'127.0.0.1'"
+LEGACY_IRRIGATION_GUARD = 'irrigation_advice_guard'
+
+
+def sql_definition(sql):
+    # Normalize server formatting while preserving string values and expression grouping.
+    tokens = re.findall(r"'(?:''|[^'])*'|`[^`]+`|--[^\n]*|[\w]+|<>|>=|<=|<=>|[^\s]", sql)
+    return tuple(token if token.startswith("'") else token.strip('`').lower()
+                 for token in tokens if not token.startswith(('--', '_utf8mb4')))
+
+
+def irrigation_check_state(cur, table, name, expression):
+    cur.execute(
+        "SELECT t.ENFORCED AS enforced, c.CHECK_CLAUSE AS clause "
+        "FROM information_schema.TABLE_CONSTRAINTS t "
+        "JOIN information_schema.CHECK_CONSTRAINTS c "
+        "ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME "
+        "WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME=%s "
+        "AND t.CONSTRAINT_NAME=%s AND t.CONSTRAINT_TYPE='CHECK'",
+        (table, name))
+    row = cur.fetchone()
+    if not row:
+        return False
+    clause = row['clause']
+    # MySQL 8.0.46 CHECK_CLAUSE can return escaped UTF-8 bytes as Latin-1 characters.
+    escaped_quote = chr(92) + "'"
+    if escaped_quote in clause:
+        clause = clause.encode('latin-1').decode('utf-8').replace(escaped_quote, "'")
+    if row['enforced'] != 'YES' or sql_definition(clause) != sql_definition(expression):
+        raise RuntimeError(f'{name} 定义或启用状态不符合 v6：{clause}')
+    return True
+
+
+def irrigation_object_state(cur, spec, ddl, definer):
+    kind, name, definition_column = spec
+    try:
+        cur.execute(f'SHOW CREATE {kind} `{name}`')
+    except pymysql.err.OperationalError as error:
+        if error.args[0] != {'PROCEDURE': 1305, 'TRIGGER': 1360}[kind]:
+            raise
+        return False
+    actual = cur.fetchone()[definition_column]
+    user, host = definer.rsplit('@', 1)
+    header = re.match(r'CREATE\s+DEFINER\s*=\s*`([^`]+)`@`([^`]+)`\s+', actual, re.I)
+    if not header or header.groups() != (user, host) or sql_definition(
+            'CREATE ' + actual[header.end():]) != sql_definition(ddl):
+        raise RuntimeError(f'{kind} {name} 的真实定义或执行账号与 v6 不一致。')
+    return True
+
+
+def irrigation_statements():
+    # Keep guards out of the bulk load so v6 can install and verify each object.
+    script = routine_sections()[1].decode('utf-8').replace('\r\n', '\n').strip()
+    prefix, suffix = 'DELIMITER //\n', 'DELIMITER ;'
+    if not script.startswith(prefix) or not script.endswith(suffix):
+        raise RuntimeError('灌溉 v6 SQL 缺少脚本分隔符。')
+    parts = script[len(prefix):-len(suffix)].strip().split('//')
+    by_name = {}
+    for part in parts:
+        if not part.strip():
+            continue
+        ddl = part.strip()
+        found = re.match(r'CREATE (PROCEDURE|TRIGGER) (\w+)', ddl)
+        if not found or found.groups() in by_name:
+            raise RuntimeError('灌溉 v6 SQL 含有非预期语句。')
+        by_name[found.groups()] = ddl
+    if set(by_name) != {(kind, name) for kind, name, _ in IRRIGATION_OBJECTS}:
+        raise RuntimeError('灌溉 v6 SQL 缺少必要的保护对象。')
+    return [by_name[spec[:2]] for spec in IRRIGATION_OBJECTS]
+
+
+def migrate_irrigation(*, upgrading=False):
+    ready = RUNTIME/'schema-ready-v6'
+    pending = RUNTIME/'schema-installing-v6'
+    ddls = irrigation_statements()
+    with connect(admin=True) as conn, conn.cursor() as cur:
+        cur.execute("SELECT GET_LOCK(CONCAT(DATABASE(), ':irrigation-v6'), 10) AS acquired")
+        if cur.fetchone()['acquired'] != 1:
+            raise RuntimeError('无法取得灌溉 v6 升级锁。')
+        cur.execute('SELECT CURRENT_USER() AS account')
+        definer = cur.fetchone()['account']
+
+        def checks():
+            return [irrigation_check_state(cur, *spec) for spec in IRRIGATION_CHECKS]
+
+        def objects():
+            return [irrigation_object_state(cur, spec, ddl, definer)
+                    for spec, ddl in zip(IRRIGATION_OBJECTS, ddls)]
+
+        def before_insert_order():
+            cur.execute(
+                "SELECT TRIGGER_NAME AS name, ACTION_ORDER AS position "
+                "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() "
+                "AND EVENT_OBJECT_TABLE='irrigation' AND ACTION_TIMING='BEFORE' "
+                "AND EVENT_MANIPULATION='INSERT'")
+            return {row['name']: row['position'] for row in cur.fetchall()}
+
+        if upgrading and ready.exists() and not pending.exists():
+            try:
+                if all(checks()) and all(objects()) and LEGACY_IRRIGATION_GUARD not in before_insert_order():
+                    return
+            except RuntimeError:
+                # Enter maintenance before reporting incompatible objects.
+                pass
+
+        if upgrading:
+            ready.unlink(missing_ok=True)
+            if not pending.exists():
+                cur.execute("SELECT account_locked AS locked FROM mysql.user "
+                            "WHERE User='garden_app' AND Host='127.0.0.1'")
+                if cur.fetchone()['locked'] != 'N':
+                    raise RuntimeError('应用账号已经锁定，请核对外部维护状态。')
+                pending.touch()
+            cur.execute(f'ALTER USER {APPLICATION_ACCOUNT} ACCOUNT LOCK')
+            cur.execute("SELECT COUNT(*) AS active FROM information_schema.PROCESSLIST WHERE USER='garden_app'")
+            if cur.fetchone()['active']:
+                raise RuntimeError('请停止旧应用并等待连接退出，再重启完成灌溉升级。')
+
+        for table, _, expression in IRRIGATION_CHECKS:
+            cur.execute(f'SELECT id FROM {table} WHERE NOT ({expression}) LIMIT 1')
+            if cur.fetchone():
+                raise RuntimeError(f'{table} 存在不符合灌溉新规则的历史数据，请先人工核对。')
+
+        # Check existing objects before changing the schema. A name collision is not a valid installation.
+        installed_checks = checks()
+        installed_objects = objects()
+        for (table, name, expression), exists in zip(IRRIGATION_CHECKS, installed_checks):
+            if not exists:
+                cur.execute(f'ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({expression})')
+        for ddl, exists in zip(ddls, installed_objects):
+            if not exists:
+                cur.execute(ddl)
+
+        if not all(checks()) or not all(objects()):
+            raise RuntimeError('灌溉 v6 保护对象尚未全部安装。')
+        insert_order = before_insert_order()
+        if LEGACY_IRRIGATION_GUARD in insert_order:
+            if insert_order['irrigation_window_insert_v6'] <= insert_order[LEGACY_IRRIGATION_GUARD]:
+                raise RuntimeError('新版灌溉 INSERT 守卫必须在旧守卫之后执行。')
+            cur.execute(f'DROP TRIGGER `{LEGACY_IRRIGATION_GUARD}`')
+        if not all(checks()) or not all(objects()) or LEGACY_IRRIGATION_GUARD in before_insert_order():
+            raise RuntimeError('灌溉 v6 切换后校验失败。')
+        if upgrading:
+            ready.touch()
+            cur.execute(f'ALTER USER {APPLICATION_ACCOUNT} ACCOUNT UNLOCK')
+            pending.unlink()
 
 
 def start():
@@ -123,8 +291,10 @@ def start():
         return
     fresh = not (RUNTIME/'schema-ready-v2').exists()
     if fresh:
-        for name in ('schema.sql','views.sql','routines.sql'):
+        for name in ('schema.sql','views.sql'):
             invoke_sql((ROOT/'db'/name).read_bytes())
+        invoke_sql(routine_sections()[0])
+        migrate_irrigation()
         from db.seed import seed
         seed()
         (RUNTIME/'schema-ready-v2').touch()
@@ -138,6 +308,10 @@ def start():
             invoke_sql((ROOT/'db'/'schema.sql').read_bytes())
         invoke_sql((ROOT/'db'/'ingestion_backfill.sql').read_bytes())
         (RUNTIME/'schema-ready-v5').touch()
+    if fresh:
+        (RUNTIME/'schema-ready-v6').touch()
+    else:
+        migrate_irrigation(upgrading=True)
     print(f'MySQL {DATABASE} ready at 127.0.0.1:{cfg["port"]}')
 
 
