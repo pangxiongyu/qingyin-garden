@@ -1,5 +1,6 @@
 """Add missing acceptance fixtures to the existing Qingyin demonstration database."""
 from .core import transaction
+from .demo_samples import SITE_CODE, add_demo_samples
 from .seed import ensure_pest_area_boundary
 
 MIN_RECORDS = 10
@@ -58,8 +59,10 @@ def repair_demo(cursor):
 def main():
     with transaction() as connection, connection.cursor() as cursor:
         plans, reads, record_id, inserted = repair_demo(cursor)
+        added_suite = add_demo_samples(cursor)
     action = "新增" if inserted else "已有"
     print(f"补录防治方案 {plans} 条、通知已读 {reads} 条，{action} 100 平方米监测样本 #{record_id}。")
+    print(f"{SITE_CODE} 课程流程样例{'已导入' if added_suite else '已存在'}。")
 
 
 if __name__ == "__main__":

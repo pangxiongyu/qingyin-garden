@@ -14,6 +14,7 @@ from unittest.mock import patch
 from pymysql import MySQLError
 
 from db.core import PASSWORD_SCHEME, connect, transaction, verify_password
+from db.demo_samples import SITE_CODE, add_demo_samples
 from db.repair_demo import repair_demo
 from server import create_app
 
@@ -357,6 +358,52 @@ class WorkflowTests(unittest.TestCase):
         for r in self.sql("SHOW FULL TABLES WHERE Table_type='BASE TABLE'"):
             name=next(iter(r.values()))
             self.assertGreaterEqual(self.sql(f"SELECT COUNT(*) AS n FROM {name}")[0]["n"],10,name)
+
+    def test_course_samples_cover_actionable_states_and_provenance(self):
+        with transaction() as con, con.cursor() as cur:
+            self.assertFalse(add_demo_samples(cur))
+        site = self.sql("SELECT id,organization_id FROM green_sites WHERE code=%s", (SITE_CODE,))[0]
+        site_id = site["id"]
+        change = self.sql("SELECT id FROM site_changes WHERE green_site_id=%s", (site_id,))[0]["id"]
+        restoration = self.sql("""SELECT r.id FROM restorations r JOIN ancient_trees t ON t.id=r.ancient_tree_id
+                                  WHERE t.green_site_id=%s""", (site_id,))[0]["id"]
+        self.sign_in("resource")
+        for key, row in (("site_changes", change), ("restorations", restoration)):
+            url = f"/api/modules/{key}/{row}/actions/review"
+            self.assertEqual(self.client.get(url).status_code, 200)
+        self.sign_in("resource2")
+        self.assertEqual(self.client.get(f"/api/modules/site_changes/{change}/actions/review").status_code, 404)
+
+        orders = self.sql("SELECT id,status,rework_of_id FROM work_orders WHERE green_site_id=%s", (site_id,))
+        self.assertEqual({r["status"] for r in orders}, {"待派单", "已派单", "作业中", "已完工", "已验收", "已作废"})
+        self.assertEqual(sum(r["rework_of_id"] is not None for r in orders), 1)
+        active = next(r["id"] for r in orders if r["status"] == "作业中")
+        self.sign_in("crew")
+        self.assertEqual(self.client.get(f"/api/modules/work_orders/{active}/actions/finish").status_code, 200)
+
+        advice = self.sql("""SELECT a.status,a.volume,COALESCE(i.volume,0) AS actual
+                             FROM irrigation_advice a JOIN moisture_readings m ON m.id=a.moisture_reading_id
+                             JOIN facilities f ON f.id=m.facility_id LEFT JOIN irrigation i ON i.advice_id=a.id
+                             WHERE f.green_site_id=%s""", (site_id,))
+        self.assertEqual({r["status"] for r in advice}, {"待确认", "不执行", "已确认", "已执行"})
+        self.assertTrue(any(r["status"] == "待确认" and r["volume"] == 0 for r in advice))
+        self.assertTrue(any(r["status"] == "已执行" and r["actual"] > 0 for r in advice))
+
+        sources = self.sql("SELECT DISTINCT source,status FROM ingestion_events WHERE organization_id=%s",
+                           (site["organization_id"],))
+        self.assertEqual({r["source"] for r in sources}, {"人工", "设备", "气象接入", "城管平台", "支付平台", "AI识别"})
+        self.assertIn({"source": "设备", "status": "异常"}, sources)
+        pending = self.sql("SELECT id FROM ingestion_events WHERE provider='课程演示·城管'")[0]["id"]
+        self.sign_in("manager")
+        self.assertEqual(self.client.get(f"/api/modules/ingestion_events/{pending}/actions/quality_review").status_code, 200)
+        paid = self.sql("""SELECT p.id,p.status,p.checkout_mode FROM adoption_payments p
+                           JOIN agreements a ON a.id=p.agreement_id JOIN applications ap ON ap.id=a.application_id
+                           JOIN adoption_targets o ON o.id=ap.adoption_target_id WHERE o.green_site_id=%s""", (site_id,))[0]
+        self.assertEqual((paid["status"], paid["checkout_mode"]), ("已支付", "测试"))
+        self.sign_in("public")
+        self.assertEqual(self.client.get(f"/api/modules/adoption_payments/{paid['id']}").status_code, 200)
+        self.sign_in("public2")
+        self.assertEqual(self.client.get(f"/api/modules/adoption_payments/{paid['id']}").status_code, 404)
 
     def test_demo_repair_preserves_existing_records_and_can_be_repeated(self):
         with connect() as conn, conn.cursor() as cur:

@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 import secrets
 from .core import ROOT, hash_password, transaction
+from .demo_samples import add_demo_samples
 
 SITES = ["清溪公园","槐荫游园","星河滨水绿道","望松防护林","鸣泉社区绿地","栖鸟湿地","白露苗圃","杏林街心公园","金秋生态廊道","玉兰广场","青石河岸","新叶口袋公园"]
 PLANTS = ["国槐","银杏","油松","白皮松","紫薇","海棠","白蜡","元宝枫","玉兰","榆树","丁香","萱草"]
@@ -153,3 +154,4 @@ def seed():
         cur.execute("CALL refresh_notices()")
         cur.execute("INSERT INTO notice_reads(user_id,notice_id) SELECT 1,id FROM notices ORDER BY id LIMIT 10")
         ensure_pest_area_boundary(cur)
+        add_demo_samples(cur)
