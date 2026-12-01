@@ -12,6 +12,7 @@ from time import monotonic
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 from pymysql import MySQLError
 
+from analytics import analysis, analysis_records
 from catalog import ALL, FACILITY, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
 from db.core import PASSWORD_SCHEME, hash_password, verify_password
 from db.ingestion import IntakeError, authenticate_city
@@ -511,6 +512,17 @@ def create_app():
     def operational_chart_records(chart_id):
         return jsonify(chart_records(chart_id,request.args.get("category",""),
                        request.args.get("days",30,type=int),request.args.get("page",1,type=int)))
+
+    @app.get("/api/analysis")
+    def visual_analysis():
+        return jsonify(analysis(request.args.get("days",30,type=int), request.args.get("district",""),
+                                request.args.get("source","")))
+
+    @app.get("/api/analysis/<chart_id>/records")
+    def visual_analysis_records(chart_id):
+        return jsonify(analysis_records(chart_id, request.args.get("category",""), request.args.get("days",30,type=int),
+                                        request.args.get("district",""), request.args.get("source",""),
+                                        request.args.get("page",1,type=int)))
 
     @app.get("/api/handover")
     def shift_handover():

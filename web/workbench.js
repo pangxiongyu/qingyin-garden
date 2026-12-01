@@ -1,4 +1,5 @@
 import { $, api, btn, esc, icon, link, mod, modules, pill, cleanDate, display, prettyDate, num, empty, actionAttrs } from "./core.js";
+import { analysisSection } from "./analytics.js";
 
 const metricIcons = {
   green_sites: "landmark", work_orders: "clipboard-list", monitoring: "activity",
@@ -136,6 +137,7 @@ export function dashboard(data, user, date, tab, days) {
         <div class="garden-trend-plot"><div class="garden-trend-scale" aria-hidden="true"><span>${max}</span><span>0</span></div>
           <div class="bars">${bars}</div></div></section>` : ""}
     </div>
+    ${analysisSection({ home: true })}
     ${chartSection(days)}
     ${user.role !== "public" ? `<section class="workbench-group" data-handover-section><div class="workbench-heading"><h2>值班交接</h2>${textLink("查看交接单", link("handover"))}</div><div data-handover-preview>${pending}</div></section>` : ""}
     <section class="workbench-group" data-report-section><div class="workbench-heading"><h2>统计视图</h2>${textLink("运营分析", link("reports"))}</div><div class="ledger-grid" data-report-previews>${pending}</div></section>

@@ -4,6 +4,7 @@ import {
   chartSection, cleanValue, dashboard, handoverSections, inbox, loadCharts,
   mountHomePreviews, pagination, reportLink, retryPreview, schedule, table
 } from "./workbench.js";
+import { analysisFilters, analysisSection, loadAnalysis, selectRank } from "./analytics.js";
 
 const root = $("#root");
 const mobile = matchMedia("(max-width: 820px)");
@@ -103,6 +104,11 @@ function drawer(open) {
 function heading(label,actions="") {
   return `<header class="page-heading module-heading"><h1>${esc(label)}</h1><div class="actions">${actions}</div></header>`;
 }
+function reportTabs(active) {
+  return `<nav class="analysis-tabs" aria-label="运营分析页面">${Object.entries({visual:"专题图表",workflow:"业务流程",tables:"统计视图"}).map(([key, name]) =>
+    `<a href="${link("reports")}${key === "visual" ? "" : "?section="+key}"
+      ${active === key ? 'aria-current="page"' : ""}>${name}</a>`).join("")}</nav>`;
+}
 function updateUnread(count) {
   const badge = $("[data-unread]");
   if (!badge) return;
@@ -164,6 +170,7 @@ async function render() {
       state.dash = data;
       updateUnread(data.unread);
       main.innerHTML = dashboard(data, state.boot.user, state.boot.date, scheduleTab, chartDays);
+      loadAnalysis($("[data-analysis-section]", main));
       loadCharts($(".garden-chart-section", main), chartDays);
       stopHomePreviews = mountHomePreviews($(".workbench-home", main));
     } else if (key==="notifications" && mod("notices")) {
@@ -181,22 +188,33 @@ async function render() {
       main.innerHTML = heading(label) + `<section class="panel garden-group-directory">
         ${modules().filter(item => item.group === group).map(item => navLink(item.id, item.label)).join("")}</section>`;
     } else if (key==="reports") {
+      const params = routeParams();
+      const requestedReport = params.get("view");
+      const tab = ["workflow", "tables"].includes(params.get("section")) ? params.get("section") : requestedReport ? "tables" : "visual";
+      const header = heading(label) + reportTabs(tab);
+      if (tab === "visual") {
+        main.innerHTML = header + analysisSection();
+        loadAnalysis($("[data-analysis-section]", main));
+        return;
+      }
+      if (tab === "workflow") {
+        main.innerHTML = header + chartSection(chartDays);
+        loadCharts($(".garden-chart-section", main), chartDays);
+        return;
+      }
       const options = await api("reports");
       if (version!==state.version) return;
-      const requestedReport = routeParams().get("view");
       if (options.some(r => r.id===requestedReport)) currentReport = requestedReport;
       if (!options.some(r => r.id===currentReport)) currentReport = options[0]?.id;
       if (!currentReport) {
-        main.innerHTML = heading(label) + chartSection(chartDays);
-        loadCharts($(".garden-chart-section", main), chartDays);
+        main.innerHTML = header + empty("当前账号暂无可见统计视图");
         return;
       }
       const data=await api("reports/"+currentReport+"?page="+state.pageNo);
       if (version!==state.version) return;
-      main.innerHTML = heading(label) + chartSection(chartDays) + `<section class="panel records"><div class="filters report-controls">
+      main.innerHTML = header + `<section class="panel records"><div class="filters report-controls">
         <label>统计视图 <select id="report-select">${options.map(r => `<option value="${r.id}" ${r.id===currentReport?"selected":""}>${r.label}</option>`).join("")}</select></label>
         </div>${table(data.columns,data.rows)}${pagination(data)}</section>`;
-      loadCharts($(".garden-chart-section", main), chartDays);
     } else if (mod(key)) {
       const args=new URLSearchParams({q:state.query,status:state.status,page:state.pageNo});
       if (orderQueue) args.set("preset", "queue");
@@ -366,8 +384,8 @@ async function openChart(chart, page = 1) {
   activeChart = chart;
   overlay("读取统计明细", '<p class="loading">正在读取记录…</p>', "drawer garden-chart-dialog");
   try {
-    const args = new URLSearchParams({ category: chart.category, days: chart.days, page });
-    const data = await api("charts/" + chart.id + "/records?" + args);
+    const args = new URLSearchParams({ ...chart.filters, category: chart.category, days: chart.days, page });
+    const data = await api((chart.filters ? "analysis/" : "charts/") + chart.id + "/records?" + args);
     if (version !== modalVersion || !$("#overlay").open) return;
     overlay(data.label, `<p class="garden-chart-total">统计值 <strong>${num(data.value)}</strong> ${esc(data.unit)}</p>
       ${table(data.columns, data.rows, data.module)}${pagination(data, "data-chart-page")}`,
@@ -375,6 +393,12 @@ async function openChart(chart, page = 1) {
   } catch (error) {
     if (version === modalVersion && $("#overlay").open) overlay("无法读取统计明细", `<p role="alert">${esc(error.message)}</p>`);
   }
+}
+
+function openAnalysisChart(target, id, category) {
+  const filters = analysisFilters(target.closest("[data-analysis-section]"));
+  if (target.dataset.district) filters.district = target.dataset.district;
+  return openChart({ id, category, days: filters.days, filters });
 }
 
 async function start() {
@@ -388,6 +412,11 @@ async function start() {
 try { document.documentElement.classList.toggle("large",localStorage.getItem("garden-large")==="1"); } catch {}
 
 document.addEventListener("click",async event=>{
+  const point = event.target.closest("[data-plot-date]");
+  if (point) {
+    await openAnalysisChart(point, "intake", point.dataset.plotDate);
+    return;
+  }
   const anchor=event.target.closest("#nav a,.rail-home,[data-home-crumb],.skip-link");
   if (anchor) {
     if (anchor.matches(".skip-link")) { event.preventDefault(); $("#main")?.focus(); return; }
@@ -445,6 +474,10 @@ document.addEventListener("click",async event=>{
       $(`[data-inbox-filter="${inboxFilter}"]`)?.focus();
     }
     else if (data.chart) await openChart({ id: data.chart, category: data.category, days: data.days });
+    else if (data.analysisChart) await openAnalysisChart(button, data.analysisChart, data.category);
+    else if ("intakeDetail" in data) await openAnalysisChart(button, "intake", $("[data-intake-date]", button.parentElement).value);
+    else if (data.rankView) selectRank(button);
+    else if ("retryAnalysis" in data) await loadAnalysis(button.closest("[data-analysis-section]"));
     else if (data.chartPage && activeChart) await openChart(activeChart, Number(data.chartPage));
     else if ("retryCharts" in data) await loadCharts(button.closest(".garden-chart-section"), chartDays);
     else if ("retryPreview" in data) await retryPreview(button);
@@ -506,6 +539,10 @@ document.addEventListener("submit",async event=>{
   }
 });
 document.addEventListener("change",async event=>{
+  if (event.target.matches("[data-analysis-filters] select")) {
+    await loadAnalysis(event.target.closest("[data-analysis-section]"));
+    return;
+  }
   const orderForm = event.target.form;
   if (orderForm?.hasAttribute("data-work-order") && ["plan_id", "green_site_id"].includes(event.target.name)) {
     syncOrderForm(orderForm, activeForm.fields);

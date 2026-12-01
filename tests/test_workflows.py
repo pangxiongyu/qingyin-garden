@@ -503,6 +503,41 @@ class WorkflowTests(unittest.TestCase):
         charts = {item["id"] for item in self.client.get("/api/charts").json["charts"]}
         self.assertEqual(charts, {"feedback", "adoption"})
 
+    def test_visual_analysis_drills_into_the_same_scoped_records(self):
+        self.assertEqual(self.client.get("/api/analysis").status_code, 401)
+        self.sign_in("admin")
+        params = {"days": 30, "district": "云台区", "source": "人工"}
+        response = self.client.get("/api/analysis", query_string=params)
+        self.assertEqual(response.status_code, 200, response.json)
+        data = response.json
+        self.assertEqual(len(data["intake"]), 30)
+        self.assertTrue(all(data[key] for key in ("warnings", "areas", "tree_rank", "health", "health_districts",
+                                                 "facilities", "resource_map", "heat_map")))
+        self.assertEqual({row["district"] for row in data["health_districts"]}, {"云台区"})
+        day = next(row for row in reversed(data["intake"]) if row["total"])
+        cases = [("intake", day["date"], day["total"]), ("warnings", "open", data["open_notices"]),
+                 ("repairs", "open", data["open_repairs"])]
+        cases.extend((key, data[key][0][field], data[key][0]["value"]) for key, field in (
+            ("warnings", "label"), ("areas", "id"), ("tree_rank", "id"), ("health", "label"),
+            ("facilities", "label"), ("resource_map", "id"), ("heat_map", "id")))
+        for key, category, value in cases:
+            with self.subTest(chart=key, category=category):
+                drill = self.client.get(f"/api/analysis/{key}/records", query_string={**params, "category": category})
+                self.assertEqual(drill.status_code, 200, drill.json)
+                self.assertEqual(drill.json["value"], value)
+                if key == "intake":
+                    self.assertEqual({row["source"] for row in drill.json["rows"]}, {"人工"})
+        self.assertEqual(self.client.get("/api/analysis?days=8").status_code, 400)
+
+        self.sign_in("resource")
+        scoped = self.client.get("/api/analysis").json
+        self.assertEqual(scoped["districts"], ["云台区"])
+        self.assertEqual(self.client.get("/api/analysis", query_string={**params, "district":"鹭溪区"}).json["areas"], [])
+        self.sign_in("public")
+        public = self.client.get("/api/analysis").json
+        self.assertFalse({"intake", "health", "tree_rank", "facilities", "open_repairs"} & public.keys())
+        self.assertEqual(self.client.get("/api/analysis/facilities/records?category=正常").status_code, 403)
+
     def test_notice_reads_are_idempotent_and_account_specific(self):
         self.sign_in("admin")
         result = self.client.get("/api/notifications?filter=unread")
