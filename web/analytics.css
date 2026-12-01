@@ -21,8 +21,10 @@ button.analysis-metric:hover:not(:disabled) { border-color: currentColor; }
 button.analysis-metric:disabled { opacity: 1; cursor: default; }
 
 .analysis-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .65rem; align-items: stretch; }
+.analysis-grid:where(:has(> .analysis-card:nth-child(2) + .analysis-maps)) { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .analysis-card { min-width: 0; padding: .72rem .84rem; border-radius: 13px; background: #fffefa; }
 .analysis-wide { grid-column: span 2; }
+.analysis-grid:where(:has(> .analysis-card:nth-child(4) + .analysis-maps)) > .analysis-wide { grid-column: auto; }
 .analysis-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .15rem .5rem; margin-bottom: .55rem; }
 .analysis-card-head h3 { font-size: 1rem; margin: 0; }
 .analysis-card-head > span, .analysis-empty { color: var(--muted); font-size: .77rem; }
@@ -74,7 +76,7 @@ button.analysis-metric:disabled { opacity: 1; cursor: default; }
 .analysis-stack button:first-child { border-radius: 4px 0 0 4px; }
 .analysis-stack button:last-child { border-radius: 0 4px 4px 0; }
 
-.analysis-maps { display: contents; }
+.analysis-maps { display: grid; grid-column: span 2; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .65rem; }
 .analysis-map { position: relative; min-height: 10rem; border: 1px solid #dce4db; border-radius: 8px; background-color: #f0f4ed;
   background-image: linear-gradient(to right,#dce4db 1px,transparent 1px),linear-gradient(to bottom,#dce4db 1px,transparent 1px); background-size: 12.5% 20%; }
 .analysis-map-north { position: absolute; inset: .26rem auto auto .34rem; font-size: .7rem; background: #f0f4ed; padding: .08rem .22rem; color: #465346; }
@@ -86,10 +88,12 @@ button.analysis-metric:disabled { opacity: 1; cursor: default; }
 
 @container workspace-main (max-width: 985px) {
   .analysis-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .analysis-wide { grid-column: auto; }
+  .analysis-grid > .analysis-card:where(:nth-child(odd):has(+ .analysis-maps)) { grid-column: 1 / -1; }
 }
 @container workspace-main (max-width: 580px) {
   .analysis-grid { grid-template-columns: minmax(0,1fr); }
-  .analysis-wide { grid-column: auto; }
+  .analysis-maps { grid-column: 1 / -1; grid-template-columns: minmax(0,1fr); }
   .analysis-filters { align-items: start; }
   .analysis-filters p { flex-basis: 100%; }
   .analysis-card { padding: .6rem .68rem; }
