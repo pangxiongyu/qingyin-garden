@@ -14,7 +14,7 @@ from unittest.mock import patch
 from pymysql import MySQLError
 
 from db.core import PASSWORD_SCHEME, connect, transaction, verify_password
-from db.demo_samples import SITE_CODE, add_demo_samples
+from db.demo_samples import DRIP_CODE, IMPORT_ACTION, SITE_CODE, SITE_NAME, add_demo_samples
 from db.repair_demo import repair_demo
 from server import create_app
 
@@ -393,7 +393,7 @@ class WorkflowTests(unittest.TestCase):
                            (site["organization_id"],))
         self.assertEqual({r["source"] for r in sources}, {"人工", "设备", "气象接入", "城管平台", "支付平台", "AI识别"})
         self.assertIn({"source": "设备", "status": "异常"}, sources)
-        pending = self.sql("SELECT id FROM ingestion_events WHERE provider='课程演示·城管'")[0]["id"]
+        pending = self.sql("SELECT id FROM ingestion_events WHERE provider='本地模拟·城管'")[0]["id"]
         self.sign_in("manager")
         self.assertEqual(self.client.get(f"/api/modules/ingestion_events/{pending}/actions/quality_review").status_code, 200)
         paid = self.sql("""SELECT p.id,p.status,p.checkout_mode FROM adoption_payments p
@@ -404,6 +404,41 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/modules/adoption_payments/{paid['id']}").status_code, 200)
         self.sign_in("public2")
         self.assertEqual(self.client.get(f"/api/modules/adoption_payments/{paid['id']}").status_code, 404)
+
+    def test_legacy_course_sample_labels_are_renamed_in_place(self):
+        with connect() as connection, connection.cursor() as cur:
+            cur.execute("SELECT id FROM green_sites WHERE code=%s", (SITE_CODE,))
+            site = cur.fetchone()["id"]
+            cur.execute("SELECT id FROM facilities WHERE code=%s", (DRIP_CODE,))
+            facility = cur.fetchone()["id"]
+            cur.execute("UPDATE green_sites SET code='GD-DEMO-001',name='【演示】清溪教学绿地' WHERE id=%s", (site,))
+            cur.execute("UPDATE audit_log SET operation='导入课程样例' WHERE entity='green_sites' AND row_id=%s AND operation=%s",
+                        (site, IMPORT_ACTION))
+            cur.execute("UPDATE facilities SET code='SS-DEMO-001' WHERE id=%s", (facility,))
+            cur.execute("""UPDATE ingestion_events SET provider='课程演示·城管',
+                               payload=JSON_SET(payload,'$.green_site_code','GD-DEMO-001')
+                           WHERE provider='本地模拟·城管' AND external_id='ticket-review-v1'""")
+            cur.execute("""UPDATE feedback SET description='【演示】保留用户修改的描述'
+                           WHERE green_site_id=%s AND name='社区居民'""", (site,))
+            cur.execute("""UPDATE ingestion_events e JOIN feedback f ON f.id=e.subject_id
+                           SET e.payload=JSON_SET(e.payload,'$."绿地"','【演示】清溪教学绿地')
+                           WHERE e.subject_type='feedback' AND e.source='人工' AND f.green_site_id=%s""", (site,))
+            self.assertFalse(add_demo_samples(cur))
+            self.assertFalse(add_demo_samples(cur))
+            cur.execute("SELECT code,name FROM green_sites WHERE id=%s", (site,))
+            self.assertEqual(cur.fetchone(), {"code": SITE_CODE, "name": SITE_NAME})
+            cur.execute("SELECT code FROM facilities WHERE id=%s AND green_site_id=%s", (facility, site))
+            self.assertEqual(cur.fetchone(), {"code": DRIP_CODE})
+            cur.execute("""SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.green_site_code')) AS code FROM ingestion_events
+                           WHERE provider='本地模拟·城管' AND external_id='ticket-review-v1'""")
+            self.assertEqual(cur.fetchone(), {"code": SITE_CODE})
+            cur.execute("SELECT description FROM feedback WHERE green_site_id=%s AND name='社区居民'", (site,))
+            self.assertEqual(cur.fetchone(), {"description": "保留用户修改的描述"})
+            cur.execute("""SELECT JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$."绿地"')) AS name
+                           FROM ingestion_events e JOIN feedback f ON f.id=e.subject_id
+                           WHERE e.subject_type='feedback' AND e.source='人工' AND f.green_site_id=%s""", (site,))
+            self.assertEqual(cur.fetchone(), {"name": SITE_NAME})
+            connection.rollback()
 
     def test_demo_repair_preserves_existing_records_and_can_be_repeated(self):
         with connect() as conn, conn.cursor() as cur:

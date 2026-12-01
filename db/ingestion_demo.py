@@ -67,7 +67,7 @@ def main():
                {"Authorization":"Bearer "+devices[device]["secret"]})
     path = "/api/ingestion/city/demo-city"
     city = document({"event_id":"demo-"+token_hex(8),"green_site_code":"GD-001","type":"设施损坏",
-                     "location":"清溪公园东侧步道","description":"演示来件。模拟步道指示牌需要现场核查。",
+                     "location":"清溪公园东侧步道","description":"模拟步道指示牌需要现场核查。",
                      "observed_at":at}).encode()
     stamp = str(int(time()))
     signature = hmac.digest(cities["demo-city"]["secret"].encode(),f"{stamp}\nPOST\n{path}\n".encode()+city,"sha256").hex()

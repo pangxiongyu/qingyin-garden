@@ -5,21 +5,95 @@ from secrets import token_hex
 from .core import ROOT
 from .ingestion import document, event_key, record_event, record_moisture, telemetry
 
-SITE_CODE = "GD-DEMO-001"
-SITE_NAME = "【演示】清溪教学绿地"
-IMPORT_ACTION = "导入课程样例"
+SITE_CODE = "GD-QX-01"
+SITE_NAME = "清溪青禾园"
+TREE_CODE = "GS-QX-01"
+DRIP_CODE = "SS-QX-01"
+SPRINKLER_CODE = "SS-QX-02"
+IMPORT_ACTION = "导入台账"
+
+
+def rename_legacy_samples(cur):
+    cur.execute("""SELECT g.id,g.organization_id,a.id AS audit_id FROM green_sites g
+                   JOIN audit_log a ON a.entity='green_sites' AND a.row_id=g.id
+                   WHERE g.code='GD-DEMO-001' AND a.operation='导入课程样例'
+                     AND JSON_UNQUOTE(JSON_EXTRACT(a.changes,'$.sample'))='course-v1' FOR UPDATE""")
+    legacy = cur.fetchone()
+    if not legacy:
+        return False
+    site = legacy["id"]
+    cur.execute("UPDATE green_sites SET code=%s,name=IF(name='【演示】清溪教学绿地',%s,name) WHERE id=%s",
+                (SITE_CODE, SITE_NAME, site))
+    cur.execute("""UPDATE ancient_trees SET code=%s,location=IF(location='教学绿地北侧树池','北侧步道树池',location)
+                   WHERE green_site_id=%s AND code='GS-DEMO-001'""", (TREE_CODE, site))
+    for old, new in (("SS-DEMO-001", DRIP_CODE), ("SS-DEMO-002", SPRINKLER_CODE)):
+        cur.execute("UPDATE facilities SET code=%s WHERE green_site_id=%s AND code=%s", (new, site, old))
+
+    for table, field, scope in (
+        ("restorations", "plan", "t.ancient_tree_id IN (SELECT id FROM ancient_trees WHERE green_site_id=%s)"),
+        ("work_logs", "content", "t.work_order_id IN (SELECT id FROM work_orders WHERE green_site_id=%s)"),
+        ("treatment_plans", "title", "t.monitoring_id IN (SELECT id FROM monitoring WHERE green_site_id=%s)"),
+        ("inspections", "problem", "t.facility_id IN (SELECT id FROM facilities WHERE green_site_id=%s)"),
+        ("irrigation", "method", "t.facility_id IN (SELECT id FROM facilities WHERE green_site_id=%s)"),
+        ("fulfillments", "content", "t.agreement_id IN (SELECT a.id FROM agreements a JOIN applications p ON p.id=a.application_id "
+                                   "JOIN adoption_targets o ON o.id=p.adoption_target_id WHERE o.green_site_id=%s)"),
+        ("feedback", "description", "t.green_site_id=%s"),
+    ):
+        cur.execute(f"UPDATE {table} t SET t.{field}=SUBSTRING(t.{field},5) WHERE {scope} AND LEFT(t.{field},4)='【演示】'",
+                    (site,))
+    cur.execute("""UPDATE materials m JOIN material_usage u ON u.material_id=m.id
+                   JOIN work_logs l ON l.id=u.work_log_id JOIN work_orders w ON w.id=l.work_order_id
+                   SET m.name='树木支撑带' WHERE w.green_site_id=%s AND m.name='【演示】树木支撑带'""", (site,))
+    cur.execute("""UPDATE applications a JOIN adoption_targets o ON o.id=a.adoption_target_id
+                   SET a.applicant_name=CASE a.applicant_name WHEN '【演示】待审核认养人' THEN '梁雨晴'
+                       WHEN '【演示】待签约认养人' THEN '周嘉宁' ELSE '志愿养护小组' END,
+                       a.contact=IF(a.contact='课程演示','站内联系',a.contact)
+                   WHERE o.green_site_id=%s AND a.applicant_name IN ('【演示】待审核认养人','【演示】待签约认养人','【演示】志愿养护小组')""", (site,))
+    cur.execute("""UPDATE feedback SET name=IF(name='【演示】社区居民','社区居民',name),
+                     contact=CASE contact WHEN '课程演示' THEN '站内联系' WHEN '课程演示·城管' THEN '本地模拟·城管' ELSE contact END,
+                     location=IF(location='教学绿地南入口','绿地南入口',location) WHERE green_site_id=%s""", (site,))
+
+    cur.execute("""UPDATE ingestion_events e JOIN monitoring m ON m.id=e.subject_id
+                   SET e.quality_note=SUBSTRING(e.quality_note,8)
+                   WHERE e.subject_type='monitoring' AND m.green_site_id=%s AND e.source='人工'
+                     AND LEFT(e.quality_note,7)='课程演示 · '""", (site,))
+    cur.execute("""UPDATE ingestion_events e JOIN feedback f ON f.id=e.subject_id JOIN green_sites g ON g.id=f.green_site_id
+                   SET e.payload=JSON_SET(e.payload,'$."绿地"',g.name),
+                       e.quality_note=IF(e.quality_note='课程演示 · 待受理','待受理',e.quality_note)
+                   WHERE e.subject_type='feedback' AND f.green_site_id=%s AND e.source='人工'
+                     AND JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$."绿地"'))='【演示】清溪教学绿地'""", (site,))
+    cur.execute("""UPDATE ingestion_events e JOIN moisture_readings m ON m.id=e.subject_id
+                   JOIN facilities f ON f.id=m.facility_id
+                   SET e.quality_note='模拟气象模型估值。'
+                   WHERE e.subject_type='moisture_readings' AND f.green_site_id=%s AND e.source='气象接入'
+                     AND e.quality_note='课程演示 · 模拟气象模型估值。'""", (site,))
+    cur.execute("""UPDATE ingestion_events SET provider=CONCAT('本地模拟·',SUBSTRING(provider,6)),
+                     payload=CASE WHEN source='设备' THEN JSON_SET(payload,'$."设施编号"',%s)
+                         WHEN source='城管平台' THEN JSON_SET(payload,'$.green_site_code',%s,'$.description','巡查发现落叶遮挡盲道。')
+                         WHEN source='AI识别' THEN JSON_SET(payload,'$."可见现象"','配图为公园全景，缺少叶片近照。') ELSE payload END
+                   WHERE organization_id=%s AND (
+                     (provider='课程演示·遥测' AND external_id IN ('telemetry-air_temperature','telemetry-rainfall','telemetry-water_flow','telemetry-air_humidity'))
+                     OR (provider='课程演示·城管' AND external_id='ticket-review-v1')
+                     OR (provider='课程演示·DeepSeek' AND external_id='photo-review-v1')
+                     OR (provider='课程演示·Stripe' AND external_id='test-payment-v1'))""", (DRIP_CODE, SITE_CODE, legacy["organization_id"]))
+    cur.execute("UPDATE audit_log SET operation=%s,changes=JSON_SET(changes,'$.code',%s) WHERE id=%s",
+                (IMPORT_ACTION, SITE_CODE, legacy["audit_id"]))
+    return True
 
 
 def add_demo_samples(cur):
     cur.execute("SELECT id FROM users WHERE username='admin' AND role='admin' FOR UPDATE")
     admin = cur.fetchone()
     if not admin:
-        raise RuntimeError("缺少青荫演示管理员账号。")
+        raise RuntimeError("缺少青荫初始化管理员账号。")
 
+    if rename_legacy_samples(cur):
+        return False
     cur.execute("SELECT id FROM green_sites WHERE code=%s", (SITE_CODE,))
     existing = cur.fetchone()
     if existing:
-        cur.execute("SELECT id FROM audit_log WHERE entity='green_sites' AND row_id=%s AND operation=%s",
+        cur.execute("""SELECT id FROM audit_log WHERE entity='green_sites' AND row_id=%s AND operation=%s
+                          AND JSON_UNQUOTE(JSON_EXTRACT(changes,'$.sample'))='course-v1'""",
                     (existing["id"], IMPORT_ACTION))
         if not cur.fetchone():
             raise RuntimeError(f"绿地编号 {SITE_CODE} 已被其他记录使用。")
@@ -41,7 +115,7 @@ def add_demo_samples(cur):
                    WHERE g.code='GD-001' AND g.name='清溪公园'""")
     actors = cur.fetchone()
     if not actors:
-        raise RuntimeError("找不到完整的清溪公园演示账号与档案，无法安全添加课程样例。")
+        raise RuntimeError("找不到完整的清溪公园初始化账号与档案，无法补录样例。")
     now = actors["now"]
     org = actors["org"]
     coords = {key: actors[key] for key in ("longitude", "latitude")}
@@ -59,16 +133,16 @@ def add_demo_samples(cur):
                      at=observed or now, payload=data, status=status, note=note, subject=subject)
 
     add("site_changes", green_site_id=site, actor_id=actors["resource"], proposed=document({"area": 1860}))
-    tree = add("ancient_trees", code="GS-DEMO-001", plant_id=actors["plant"], age=146, protection="二级", health="衰弱",
-               green_site_id=site, location="教学绿地北侧树池", organization_id=org,
+    tree = add("ancient_trees", code=TREE_CODE, plant_id=actors["plant"], age=146, protection="二级", health="衰弱",
+               green_site_id=site, location="北侧步道树池", organization_id=org,
                designation_date=now.date() - timedelta(days=365), **coords)
-    add("restorations", ancient_tree_id=tree, plan="【演示】检查树池排水与根区板结，确定复壮范围。", actor_id=actors["resource"])
+    add("restorations", ancient_tree_id=tree, plan="检查树池排水与根区板结，确定复壮范围。", actor_id=actors["resource"])
     add("plantings", green_site_id=site, plant_id=actors["plant"], quantity=27, area=330,
         planted_date=now.date() - timedelta(days=700), growth="壮龄")
 
     plan = add("plans", green_site_id=site, project="修剪", cycle="月", hours=3, team_id=actors["team"], status="有效")
     add("plans", green_site_id=site, project="补植", cycle="季", hours=5, team_id=actors["team"])
-    material = add("materials", name="【演示】树木支撑带", unit="件", stock=25, unit_price="12.50")
+    material = add("materials", name="树木支撑带", unit="件", stock=25, unit_price="12.50")
     illustration = (ROOT / "web/assets/park.webp").read_bytes()
     photo_id = token_hex(16)
     add("photos", id=photo_id, user_id=actors["crew"], mime="image/webp", content=illustration)
@@ -87,7 +161,7 @@ def add_demo_samples(cur):
         cur.execute("UPDATE work_orders SET status='作业中' WHERE id=%s", (row,))
         ended = now - timedelta(days=3)
         log = add("work_logs", work_order_id=row, user_id=actors["crew"], started_at=ended - timedelta(hours=2),
-                  ended_at=ended, content="【演示】修剪遮挡步道的低垂枝条，记录现场作业。", hours="1.50",
+                  ended_at=ended, content="修剪遮挡步道的低垂枝条，记录现场作业。", hours="1.50",
                   weather="晴", photo=f"/api/photos/{photo_id}")
         add("material_usage", work_log_id=log, material_id=material, quantity=2, unit="件", unit_price=0)
         if status == "作业中":
@@ -118,15 +192,15 @@ def add_demo_samples(cur):
                          area=area, severity="中", monitored_at=monitored_at, user_id=pest_user,
                          status="待审核" if pending else "已审核", image=f"/api/photos/{monitoring_photo}" if pending else None)
         journal("人工", "植保监测", monitoring, "植保监测", {"发生面积（平方米）": area, "危害程度": "中"},
-                "待核验" if pending else "已核验", "课程演示 · " + stage,
+                "待核验" if pending else "已核验", stage,
                 subject=("monitoring", monitoring), observed=monitored_at)
         if pending:
-            journal("AI识别", "课程演示·DeepSeek", "photo-review-v1", "植保照片识别",
-                    {"类别": "无法判断", "可见现象": "示例配图为公园全景，缺少叶片近照。", "模型自报置信度": None},
+            journal("AI识别", "本地模拟·DeepSeek", "photo-review-v1", "植保照片识别",
+                    {"类别": "无法判断", "可见现象": "配图为公园全景，缺少叶片近照。", "模型自报置信度": None},
                     "待核验", "模拟识别结果，用于核验流程。", subject=("monitoring", monitoring))
             continue
         approved = stage != "方案审核"
-        treatment_plan = add("treatment_plans", monitoring_id=monitoring, title=f"【演示】槐蚜防治 · {stage}", method="物理",
+        treatment_plan = add("treatment_plans", monitoring_id=monitoring, title=f"槐蚜防治 · {stage}", method="物理",
                              details="现场复核后清理受害枝叶，记录前后变化。", scheduled_at=monitored_at + timedelta(days=1),
                              actor_id=pest_user, status="已批准" if approved else "待审核", created_at=monitored_at,
                              reviewer_id=actors["manager"] if approved else None, reviewed_at=monitored_at if approved else None)
@@ -135,14 +209,14 @@ def add_demo_samples(cur):
                 organization_id=org, plan_id=treatment_plan)
 
     facility_user = actors["facility_user"]
-    watering_station = add("facilities", green_site_id=site, code="SS-DEMO-001", type="滴灌", coverage=450,
+    watering_station = add("facilities", green_site_id=site, code=DRIP_CODE, type="滴灌", coverage=450,
                            launched_date=now.date() - timedelta(days=100))
-    repair_station = add("facilities", green_site_id=site, code="SS-DEMO-002", type="喷灌", coverage=300,
+    repair_station = add("facilities", green_site_id=site, code=SPRINKLER_CODE, type="喷灌", coverage=300,
                          launched_date=now.date() - timedelta(days=120))
     add("inspections", facility_id=repair_station, inspector_id=facility_user, inspected_at=now - timedelta(hours=2),
-        problem="【演示】末端喷头堵塞，需更换滤网。", handling="转维修")
+        problem="末端喷头堵塞，需更换滤网。", handling="转维修")
     add("inspections", facility_id=watering_station, inspector_id=facility_user, inspected_at=now - timedelta(hours=3),
-        problem="【演示】过滤网积沙，已清洗。", handling="现场处理", completed_at=now - timedelta(hours=3))
+        problem="过滤网积沙，已清洗。", handling="现场处理", completed_at=now - timedelta(hours=3))
 
     for hours, moisture, rain, source, stage in (
         (32, 23, 1, "人工", "已执行"), (20, 25, 0, "人工", "已确认"),
@@ -155,7 +229,7 @@ def add_demo_samples(cur):
         if source == "气象接入":
             # Match the backfill identity so this labeled sample cannot produce a second provenance entry.
             journal(source, "Open-Meteo", f"{watering_station}:{measured_at.isoformat(timespec='seconds')}",
-                    "土壤含水率", {"含水率（%）": moisture, "预报降雨（毫米）": rain}, "已核验", "课程演示 · 模拟气象模型估值。",
+                    "土壤含水率", {"含水率（%）": moisture, "预报降雨（毫米）": rain}, "已核验", "模拟气象模型估值。",
                     subject=("moisture_readings", reading), observed=measured_at)
         else:
             record_moisture(cur, reading, watering_station, moisture, rain, measured_at, source)
@@ -166,44 +240,44 @@ def add_demo_samples(cur):
             if stage == "已执行":
                 cur.execute("SELECT id FROM irrigation_advice WHERE moisture_reading_id=%s", (reading,))
                 add("irrigation", facility_id=watering_station, started_at=confirmed + timedelta(minutes=5),
-                    ended_at=confirmed + timedelta(minutes=35), method="【演示】分区滴灌", volume="1.20", source="再生水",
+                    ended_at=confirmed + timedelta(minutes=35), method="分区滴灌", volume="1.20", source="再生水",
                     user_id=facility_user, advice_id=cur.fetchone()["id"])
 
     for metric, unit, value in (("air_temperature", "°C", 22.5), ("rainfall", "mm", 2),
                                 ("water_flow", "m³/h", 3.2), ("air_humidity", "%", 105)):
         kind, normalized, status, note = telemetry(value, unit, metric)
-        journal("设备", "课程演示·遥测", "telemetry-" + metric, kind,
-                {"指标": metric, "读数": normalized, "单位": unit, "设施编号": "SS-DEMO-001"},
+        journal("设备", "本地模拟·遥测", "telemetry-" + metric, kind,
+                {"指标": metric, "读数": normalized, "单位": unit, "设施编号": DRIP_CODE},
                 status, "模拟设备上报。" + note, subject=("facilities", watering_station))
 
     target = add("adoption_targets", object_type="绿地", green_site_id=site)
     public_user = actors["public_user"]
-    add("applications", user_id=public_user, applicant_type="个人", applicant_name="【演示】待审核认养人",
-        contact="课程演示", adoption_target_id=target, applied_at=now - timedelta(hours=2), years=2, amount=260)
-    add("applications", user_id=actors["public_other"], applicant_type="个人", applicant_name="【演示】待签约认养人",
-        contact="课程演示", adoption_target_id=target, applied_at=now - timedelta(days=2), years=1,
+    add("applications", user_id=public_user, applicant_type="个人", applicant_name="梁雨晴",
+        contact="站内联系", adoption_target_id=target, applied_at=now - timedelta(hours=2), years=2, amount=260)
+    add("applications", user_id=actors["public_other"], applicant_type="个人", applicant_name="周嘉宁",
+        contact="站内联系", adoption_target_id=target, applied_at=now - timedelta(days=2), years=1,
         amount=0, status="通过", reviewer_id=actors["manager"])
-    application = add("applications", user_id=public_user, applicant_type="单位", applicant_name="【演示】志愿养护小组",
-                      contact="课程演示", adoption_target_id=target, years=3, amount=400,
+    application = add("applications", user_id=public_user, applicant_type="单位", applicant_name="志愿养护小组",
+                      contact="站内联系", adoption_target_id=target, years=3, amount=400,
                       applied_at=now - timedelta(days=555), status="通过", reviewer_id=actors["manager"])
     agreement = add("agreements", application_id=application, signed_at=now - timedelta(days=540), amount=400,
                     cycle="季", status="已公示", published_at=now - timedelta(days=538))
     add("fulfillments", agreement_id=agreement, period=1, fulfilled_at=now - timedelta(days=460),
-        method="志愿服务", content="【演示】志愿小组完成第一期树池清理。", reviewer_id=actors["manager"])
+        method="志愿服务", content="志愿小组完成第一期树池清理。", reviewer_id=actors["manager"])
     order_ref = token_hex(16)
     payment = add("adoption_payments", agreement_id=agreement, order_ref=order_ref, amount_minor=40000,
                   status="已支付", checkout_mode="测试", checkout_session=f"cs_test_demo_{order_ref}",
                   payment_intent=f"pi_demo_{order_ref}", paid_at=now - timedelta(days=537), created_at=now - timedelta(days=540))
-    journal("支付平台", "课程演示·Stripe", "test-payment-v1", "认养支付", {"金额（分）": 40000, "币种": "cny", "模式": "测试"},
+    journal("支付平台", "本地模拟·Stripe", "test-payment-v1", "认养支付", {"金额（分）": 40000, "币种": "cny", "模式": "测试"},
             "已核验", "本地模拟支付回执，无真实交易。", subject=("adoption_payments", payment), observed=now - timedelta(days=537))
 
-    feedback = add("feedback", user_id=public_user, name="【演示】社区居民", contact="课程演示", type="设施损坏",
-                   location="教学绿地南入口", green_site_id=site, description="【演示】入口座椅有松动，待受理与现场核实。", **coords)
+    feedback = add("feedback", user_id=public_user, name="社区居民", contact="站内联系", type="设施损坏",
+                   location="绿地南入口", green_site_id=site, description="入口座椅有松动，待受理与现场核实。", **coords)
     journal("人工", "公众反馈", feedback, "公众反馈", {"类型": "设施损坏", "绿地": SITE_NAME},
-            "待核验", "课程演示 · 待受理", subject=("feedback", feedback))
-    journal("城管平台", "课程演示·城管", "ticket-review-v1", "城管转办",
+            "待核验", "待受理", subject=("feedback", feedback))
+    journal("城管平台", "本地模拟·城管", "ticket-review-v1", "城管转办",
             {"site_id": site, "green_site_code": SITE_CODE, "type": "环境卫生", "location": "北侧步道",
-             "description": "【演示】巡查发现落叶遮挡盲道。"}, "待核验", "模拟城管来件，核验后可转入公众反馈。")
+             "description": "巡查发现落叶遮挡盲道。"}, "待核验", "模拟城管来件，核验后可转入公众反馈。")
 
     add("audit_log", user_id=admin["id"], entity="green_sites", row_id=site, operation=IMPORT_ACTION,
         changes=document({"code": SITE_CODE, "sample": "course-v1"}))
