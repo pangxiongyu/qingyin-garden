@@ -82,6 +82,7 @@ def fields_for_action(key, action):
 def actions_for(key,row):
     return [item for item in ACTIONS.get(key,()) if member(item[2]) and
             (item[3] is None or row.get("status") in item[3].split()) and
+            (item[0]!="review" or key not in ("site_changes","restorations") or row["actor_id"]!=g.user["id"]) and
             (item[0]!="evaluate" or not row["reviewed_at"]) and
             (item[0]!="repair" or (row["handling"]=="转维修" and not row["completed_at"])) and
             (item[0]!="identify" or bool(row["image"])) and

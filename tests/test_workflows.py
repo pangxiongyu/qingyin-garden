@@ -196,15 +196,31 @@ class WorkflowTests(unittest.TestCase):
         proposal={"name":"清溪公园","type":"公园绿地","area":"3390.00","district":"云台区",
                   "grade":"一级","longitude":"116.235","latitude":"39.858","built_year":2001,"organization_id":4}
         change=self.action("green_sites",1,"propose",proposal)["id"]
-        for module, pending_id in (("site_changes",change),("restorations",3)):
-            review_path=f"/api/modules/{module}/{pending_id}/actions/review"
+        self.sign_in("manager")
+        restoration=self.add("restorations",{"ancient_tree_id":3,"plan":"改善根区通气并复查长势"})
+        for module, pending_id, submitter, reviewer in (
+            ("site_changes",change,"resource","manager"),
+            ("restorations",restoration,"manager","resource"),
+        ):
+            record_path=f"/api/modules/{module}/{pending_id}"
+            review_path=record_path+"/actions/review"
+            self.sign_in(submitter)
+            detail=self.client.get(record_path)
+            self.assertEqual(detail.status_code,200)
+            self.assertNotIn("review",[action["id"] for action in detail.json["actions"]])
+            self.assertEqual(self.client.get(review_path).status_code,403)
+            for decision in ("通过","驳回"):
+                self.action(module,pending_id,"review",{"decision":decision},status=403)
+            self.assertEqual(self.sql(f"SELECT status,reviewer_id FROM {module} WHERE id=%s",(pending_id,))[0],
+                             {"status":"待审核","reviewer_id":None})
+            self.sign_in(reviewer)
             self.assertEqual(self.client.get(review_path).status_code,200)
             self.action(module,pending_id,"review",{"decision":"通过"})
             outside_path=f"/api/modules/{module}/9/actions/review"
             self.assertEqual(self.client.get(outside_path).status_code,404)
             self.action(module,9,"review",{"decision":"通过"},status=404)
         self.assertEqual(str(self.sql("SELECT area FROM green_sites WHERE id=1")[0]["area"]),"3390.00")
-        self.action("restorations",3,"restore",{"implementation":"补充覆盖并监测根区","result_health":"一般"})
+        self.action("restorations",restoration,"restore",{"implementation":"补充覆盖并监测根区","result_health":"一般"})
         self.assertEqual(self.sql("SELECT health FROM ancient_trees WHERE id=3")[0]["health"],"一般")
 
     def test_order_rework_and_inventory_rollback(self):
@@ -367,7 +383,7 @@ class WorkflowTests(unittest.TestCase):
         change = self.sql("SELECT id FROM site_changes WHERE green_site_id=%s", (site_id,))[0]["id"]
         restoration = self.sql("""SELECT r.id FROM restorations r JOIN ancient_trees t ON t.id=r.ancient_tree_id
                                   WHERE t.green_site_id=%s""", (site_id,))[0]["id"]
-        self.sign_in("resource")
+        self.sign_in("manager")
         for key, row in (("site_changes", change), ("restorations", restoration)):
             url = f"/api/modules/{key}/{row}/actions/review"
             self.assertEqual(self.client.get(url).status_code, 200)
