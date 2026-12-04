@@ -74,8 +74,7 @@ def rename_legacy_samples(cur):
                    WHERE organization_id=%s AND (
                      (provider='课程演示·遥测' AND external_id IN ('telemetry-air_temperature','telemetry-rainfall','telemetry-water_flow','telemetry-air_humidity'))
                      OR (provider='课程演示·城管' AND external_id='ticket-review-v1')
-                     OR (provider='课程演示·DeepSeek' AND external_id='photo-review-v1')
-                     OR (provider='课程演示·Stripe' AND external_id='test-payment-v1'))""", (DRIP_CODE, SITE_CODE, legacy["organization_id"]))
+                     OR (provider='课程演示·DeepSeek' AND external_id='photo-review-v1'))""", (DRIP_CODE, SITE_CODE, legacy["organization_id"]))
     cur.execute("UPDATE audit_log SET operation=%s,changes=JSON_SET(changes,'$.code',%s) WHERE id=%s",
                 (IMPORT_ACTION, SITE_CODE, legacy["audit_id"]))
     return True
@@ -264,12 +263,6 @@ def add_demo_samples(cur):
                     cycle="季", status="已公示", published_at=now - timedelta(days=538))
     add("fulfillments", agreement_id=agreement, period=1, fulfilled_at=now - timedelta(days=460),
         method="志愿服务", content="志愿小组完成第一期树池清理。", reviewer_id=actors["manager"])
-    order_ref = token_hex(16)
-    payment = add("adoption_payments", agreement_id=agreement, order_ref=order_ref, amount_minor=40000,
-                  status="已支付", checkout_mode="测试", checkout_session=f"cs_test_demo_{order_ref}",
-                  payment_intent=f"pi_demo_{order_ref}", paid_at=now - timedelta(days=537), created_at=now - timedelta(days=540))
-    journal("支付平台", "本地模拟·Stripe", "test-payment-v1", "认养支付", {"金额（分）": 40000, "币种": "cny", "模式": "测试"},
-            "已核验", "本地模拟支付回执，无真实交易。", subject=("adoption_payments", payment), observed=now - timedelta(days=537))
 
     feedback = add("feedback", user_id=public_user, name="社区居民", contact="站内联系", type="设施损坏",
                    location="绿地南入口", green_site_id=site, description="入口座椅有松动，待受理与现场核实。", **coords)

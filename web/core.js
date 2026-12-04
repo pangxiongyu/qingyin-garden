@@ -40,7 +40,7 @@ export function tone(value) {
   if (/待|未|暂停|中度/.test(s)) return "amber";
   if (/处置中|服务中|已接单|进行中|审核中/.test(s)) return "blue";
   if (
-    /完成|完工|验收|确认|正常|有效|已处置|已公示|通过|已核验|已支付/.test(
+    /完成|完工|验收|确认|正常|有效|已处置|已公示|通过|已核验/.test(
       s,
     )
   )

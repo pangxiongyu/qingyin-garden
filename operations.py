@@ -7,7 +7,7 @@ from flask import g
 from catalog import E, F, R, HEALTH, PROJECTS, RESOURCE, editable_fields
 from db.core import hash_password
 from db.weather import models_for_facility
-from integrations import checkout, identify_monitoring, prepare_payment, review_event, store_manual, sync_manual_review
+from integrations import identify_monitoring, review_event, store_manual, sync_manual_review
 from repository import Problem, audit, db, execute, first, insert, label, member, module, raw_record, update, values_for
 
 NOW = lambda: datetime.now().replace(microsecond=0)
@@ -54,8 +54,6 @@ ACTIONS = {
         ("review","审核申请",MANAGEMENT,"待审核",(REVIEW,REASON))],
     "agreements": [
         ("publish","发布认养公示",MANAGEMENT,"未公示",())],
-    "adoption_payments": [
-        ("checkout","前往 Stripe 支付","public","待支付",())],
     "ingestion_events": [
         ("quality_review","核验接入记录","admin manager pest","待核验",
          (E("status","核验结论","已核验 异常"),REASON))],
@@ -221,8 +219,6 @@ def create_record(key,payload):
             require(agreement["signed_at"]<=values["fulfilled_at"]<=NOW(),"履约时间须在签约后且不晚于当前时间。")
             values["reviewer_id"] = actor
     row_id = insert(key,values)
-    if key=="agreements":
-        prepare_payment(row_id,values["amount"])
     store_manual(key,row_id,values)
     audit(key,row_id,"新增",values)
     return row_id
@@ -344,8 +340,6 @@ def perform(key,row_id,action_id,payload):
             change = {"status":values["decision"],"reviewer_id":actor,"review_note":values["note"]}
         case "agreements","publish":
             change = {"status":"已公示","published_at":now}
-        case "adoption_payments","checkout":
-            return checkout(row)
         case "ingestion_events","quality_review":
             change = review_event(row_id,row,values["status"],values["note"])
         case "feedback","receive" | "handle":

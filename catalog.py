@@ -13,6 +13,7 @@ PEST = "admin pest manager"
 FACILITY = "admin facility manager"
 PUBLIC = "admin manager public"
 INTAKE = "admin manager pest facility"
+SOURCES = ("人工", "设备", "气象接入", "城管平台", "AI识别")
 GROUPS = ("资源与古树", "养护与工单", "病虫害防治", "灌溉与设施", "公众与认养", "系统管理")
 PROJECTS = "修剪 除草 施肥 补植 保洁 防寒"
 HEALTH = "良好 一般 衰弱 濒危"
@@ -151,11 +152,6 @@ MODULES = {
         R("application_id","认养申请","applications"),F("signed_at","签订时间","datetime-local"),F("amount","协议金额","number"),
         E("cycle","履约周期","年 季"),STATE,F("published_at","公示时间",optional=True),
         org="x.organization_id",joins=AGREEMENT_JOIN,owner="a.user_id"),
-    "adoption_payments": ledger("认养支付",4,PUBLIC,"","agreement_id amount_minor currency checkout_mode status paid_at",
-        R("agreement_id","认养协议","agreements"),F("order_ref","订单号"),F("amount_minor","金额（分）","int"),
-        F("currency","币种"),F("checkout_mode","支付模式",optional=True),STATE,F("paid_at","支付时间",optional=True),
-        org="x.organization_id",owner="a.user_id",
-        joins="JOIN agreements z ON z.id=t.agreement_id JOIN applications a ON a.id=z.application_id JOIN v_adoption_objects x ON x.id=a.adoption_target_id"),
     "fulfillments": ledger("认养履约",4,PUBLIC,"admin manager","agreement_id period fulfilled_at method content",
         R("agreement_id","认养协议","agreements"),F("period","履约期次","int"),F("fulfilled_at","履约时间","datetime-local"),
         E("method","履约方式","资金 物资 志愿服务"),F("content","履约内容","textarea"),R("reviewer_id","确认人","users"),

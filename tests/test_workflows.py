@@ -134,46 +134,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.sql("SELECT status FROM ingestion_events WHERE subject_id=%s AND source='人工' AND subject_type='monitoring'",
                                   (record,))[0]["status"],"已核验")
 
-    def test_stripe_flow_validates_amount_idempotency_and_ownership(self):
-        secret = "whsec_"+"k"*36
-        path = "/api/ingestion/stripe"
-        payment = self.sql("SELECT * FROM adoption_payments WHERE agreement_id=1")[0]
-        session_id = "cs_test_DemoVerify1"
-        self.sign_in("public2")
-        self.action("adoption_payments",payment["id"],"checkout",status=404)
-        self.sign_in("public")
-        checkout = {"object":"checkout.session","status":"open","livemode":False,"id":session_id,
-                    "url":"https://checkout.stripe.com/c/pay/cs_test_DemoVerify1","mode":"payment",
-                    "client_reference_id":payment["order_ref"],"amount_total":payment["amount_minor"],"currency":"cny"}
-        order = {"object":"checkout.session","id":session_id,"mode":"payment","metadata":{"order_ref":payment["order_ref"]},
-                 "payment_intent":"pi_DemoVerify1","payment_status":"paid","amount_total":payment["amount_minor"],"currency":"cny"}
-        with patch.dict(os.environ,{"STRIPE_WEBHOOK_SECRET":""}):
-            self.assertEqual(self.client.post(path,json={}).status_code,503)
-
-        def notify(event_id, session):
-            stamp = str(int(time()))
-            raw = json.dumps({"id":event_id,"created":int(stamp),"type":"checkout.session.completed",
-                              "livemode":False,"data":{"object":session}}).encode()
-            signature = hmac.digest(secret.encode(),stamp.encode()+b"."+raw,"sha256").hex()
-            return self.client.post(path,data=raw,content_type="application/json",
-                                    headers={"Stripe-Signature":f"t={stamp},v1={signature}"})
-
-        with patch.dict(os.environ,{"STRIPE_SECRET_KEY":"sk_test_example","STRIPE_WEBHOOK_SECRET":secret}):
-            self.assertEqual(self.client.post(path,json={}).status_code,401)
-            with patch("integrations.stripe_session",return_value=checkout) as transport:
-                response = self.action("adoption_payments",payment["id"],"checkout")
-                self.assertEqual(response["checkout_url"],checkout["url"])
-                self.assertEqual(transport.call_args.kwargs["payment"]["amount_minor"],payment["amount_minor"])
-            bad = notify("evt_badAmount",{**order,"amount_total":payment["amount_minor"]+1})
-            self.assertEqual((bad.status_code,bad.json["quality"]),(200,"异常"))
-            self.assertEqual(self.sql("SELECT status FROM adoption_payments WHERE id=%s",(payment["id"],))[0]["status"],"待支付")
-            with patch("tests.test_workflows.time",return_value=time()):
-                paid = notify("evt_paidOk",order)
-                replay = notify("evt_paidOk",order)
-            self.assertEqual((paid.status_code,paid.json["quality"]),(200,"已核验"))
-            self.assertEqual((replay.status_code,replay.json["created"]),(200,False))
-        self.assertEqual(self.sql("SELECT status FROM adoption_payments WHERE id=%s",(payment["id"],))[0]["status"],"已支付")
-
     def test_public_permissions_and_lock(self):
         self.assertEqual(self.client.get("/api/dashboard").status_code,401)
         self.assertEqual(self.client.get("/api/public").status_code,200)
@@ -407,19 +367,11 @@ class WorkflowTests(unittest.TestCase):
 
         sources = self.sql("SELECT DISTINCT source,status FROM ingestion_events WHERE organization_id=%s",
                            (site["organization_id"],))
-        self.assertEqual({r["source"] for r in sources}, {"人工", "设备", "气象接入", "城管平台", "支付平台", "AI识别"})
+        self.assertEqual({r["source"] for r in sources}, {"人工", "设备", "气象接入", "城管平台", "AI识别"})
         self.assertIn({"source": "设备", "status": "异常"}, sources)
         pending = self.sql("SELECT id FROM ingestion_events WHERE provider='本地模拟·城管'")[0]["id"]
         self.sign_in("manager")
         self.assertEqual(self.client.get(f"/api/modules/ingestion_events/{pending}/actions/quality_review").status_code, 200)
-        paid = self.sql("""SELECT p.id,p.status,p.checkout_mode FROM adoption_payments p
-                           JOIN agreements a ON a.id=p.agreement_id JOIN applications ap ON ap.id=a.application_id
-                           JOIN adoption_targets o ON o.id=ap.adoption_target_id WHERE o.green_site_id=%s""", (site_id,))[0]
-        self.assertEqual((paid["status"], paid["checkout_mode"]), ("已支付", "测试"))
-        self.sign_in("public")
-        self.assertEqual(self.client.get(f"/api/modules/adoption_payments/{paid['id']}").status_code, 200)
-        self.sign_in("public2")
-        self.assertEqual(self.client.get(f"/api/modules/adoption_payments/{paid['id']}").status_code, 404)
 
     def test_legacy_course_sample_labels_are_renamed_in_place(self):
         with connect() as connection, connection.cursor() as cur:

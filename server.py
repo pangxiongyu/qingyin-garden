@@ -16,9 +16,8 @@ from analytics import analysis, analysis_records
 from catalog import ALL, FACILITY, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
 from db.core import PASSWORD_SCHEME, SIMPLE_DATA, hash_password, verify_password
 from db.ingestion import IntakeError, authenticate_city
-from db.stripe_pay import verify_webhook
 from db.weather import WeatherError, receive_sensor, weather_loop
-from integrations import city_status, city_ticket, receive_measurement, receive_stripe, result as intake_result
+from integrations import city_status, city_ticket, receive_measurement, result as intake_result
 from operations import actions_for, create_record, edit_record, fields_for_action, perform
 from repository import Problem, audit, content_search_expressions, db, execute, field_spec, first, insert, label, member, module, query, raw_record, rendered, scalar, scope, source
 from workbench import chart_records, charts, handover, notifications, read_notice, unread_count
@@ -97,7 +96,7 @@ def create_app():
             if request.path!="/api/photos" and not request.is_json:
                 raise Problem("请提交 JSON 数据。",415)
         if (request.path in ("/api/health","/api/public","/api/sensors/moisture") or
-            request.endpoint in ("ingest_device","ingest_city","ingest_city_status","ingest_stripe")):
+            request.endpoint in ("ingest_device","ingest_city","ingest_city_status")):
             return
         g.user = None
         now,key = monotonic(),ticket()
@@ -273,14 +272,9 @@ def create_app():
             related.append({"module":key,"id":row["rework_of_id"],"label":"查看返工来源"})
         if key=="agreements":
             related.append({"module":"applications","id":row["application_id"],"label":"查看认养申请"})
-            payment = first("SELECT id FROM adoption_payments WHERE agreement_id=%s",(row_id,))
-            if payment:
-                related.append({"module":"adoption_payments","id":payment["id"],"label":"查看认养支付"})
-        if key=="adoption_payments":
-            related.append({"module":"agreements","id":row["agreement_id"],"label":"查看认养协议"})
         if key=="ingestion_events" and row["subject_type"] and member(MODULES[row["subject_type"]].roles):
             related.append({"module":row["subject_type"],"id":row["subject_id"],"label":"查看关联业务记录"})
-        if key in ("monitoring","moisture_readings","feedback","facilities","adoption_payments") and member(MODULES["ingestion_events"].roles):
+        if key in ("monitoring","moisture_readings","feedback","facilities") and member(MODULES["ingestion_events"].roles):
             select, params = source("ingestion_events",MODULES["ingestion_events"])
             for item in query(f"""SELECT t.id,t.source,t.kind {select} AND t.subject_type=%s AND t.subject_id=%s
                                   ORDER BY t.id DESC LIMIT 5""",[*params,key,row_id]):
@@ -371,7 +365,6 @@ def create_app():
             raise Problem("该操作不可用。",403)
         hints = {
             "identify":"确认后会把这张监测照片发送至 DeepSeek。请仅提交植被照片，识别结果需要人工核验。",
-            "checkout":"确认后将打开 Stripe 页面，支付金额与认养协议金额一致。返回本页可查看平台核验状态。",
         }
         return jsonify(label=item[1],hint=hints.get(action),fields=[
             field_spec(f,row.get(f.key) if action in ("propose","access","assign_role") else None)
@@ -429,15 +422,6 @@ def create_app():
     def ingest_city_status(provider,external_id):
         authorized_city(provider)
         return jsonify(city_status(provider,external_id))
-
-    @app.post("/api/ingestion/stripe")
-    def ingest_stripe():
-        verify_webhook(request.get_data(cache=True),request.headers.get("Stripe-Signature",""))
-        row, created = receive_stripe(data())
-        if row is None:
-            return jsonify(received=True)
-        db().commit()
-        return jsonify(received=True,**intake_result(row,created))
 
     @app.post("/api/photos")
     def upload_photo():

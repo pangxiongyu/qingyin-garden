@@ -24,7 +24,4 @@ INSERT INTO ingestion_events(source,provider,external_id,kind,organization_id,ob
  FROM monitoring m JOIN green_sites g ON g.id=m.green_site_id
  ON DUPLICATE KEY UPDATE id=ingestion_events.id;
 
-INSERT INTO adoption_payments(agreement_id,order_ref,amount_minor)
- SELECT id,LOWER(HEX(RANDOM_BYTES(16))),CAST(amount*100 AS UNSIGNED) FROM agreements WHERE amount>0
- ON DUPLICATE KEY UPDATE id=adoption_payments.id;
 COMMIT;

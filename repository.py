@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from flask import g
 from db.core import connect
-from catalog import MODULES, NOTICE_ORIGINS, ROLES
+from catalog import MODULES, NOTICE_ORIGINS, ROLES, SOURCES
 
 class Problem(Exception):
     def __init__(self, message, status=400):
@@ -60,6 +60,9 @@ def scope(organization="", owner="", team=""):
 def source(key, meta):
     clause, values = scope(meta.organization, meta.owner, meta.team)
     if key=="ingestion_events":
+        # Existing installations may retain archived events from retired sources.
+        clause += " AND t.source IN %s"
+        values = [*values, SOURCES]
         if member("pest"):
             clause += " AND (t.source='AI识别' OR t.kind='植保监测')"
         elif member("facility"):

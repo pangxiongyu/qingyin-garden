@@ -2,15 +2,12 @@
 from datetime import datetime
 import json
 import re
-from secrets import token_hex
-from urllib.parse import urlsplit
 
 from flask import g
 
 from db.deepseek import MODEL, identify_photo
 from db.ingestion import (IntakeError, MEASUREMENTS, authenticate_device, event_key, existing_event,
                           fingerprint, identifier, observed, record_event, record_moisture, telemetry)
-from db.stripe_pay import api_key, stripe_session
 from repository import audit, db, execute, first, insert, raw_record
 
 CITY_TYPES = ("设施损坏","病虫害","环境卫生","其他")
@@ -146,87 +143,3 @@ def review_event(row_id, row, status, note):
         audit("feedback",feedback_id,"城管转办",{"接入记录":row_id})
         changes.update(subject_type="feedback",subject_id=feedback_id)
     return changes
-
-
-def prepare_payment(agreement_id, amount):
-    if amount>0:
-        execute("""INSERT INTO adoption_payments(agreement_id,order_ref,amount_minor) VALUES(%s,%s,%s)
-                   ON DUPLICATE KEY UPDATE id=adoption_payments.id""",(agreement_id,token_hex(16),int(amount*100)))
-
-
-def checkout(payment):
-    key = api_key()
-    mode = "测试" if key.startswith("sk_test_") else "正式"
-    session = None
-    if payment["checkout_session"]:
-        if payment["checkout_mode"]!=mode:
-            raise IntakeError("此订单已有其他模式的支付会话，请联系管理员核对。",409)
-        session = stripe_session(payment["checkout_session"],key=key)
-        if session.get("status")=="complete":
-            raise IntakeError("支付会话已完成，正在等待平台核验。",409)
-        if session.get("status")=="expired":
-            session = None
-    if session is None:
-        session = stripe_session(payment["checkout_session"],payment=payment,key=key)
-    url = session.get("url")
-    checkout_id = session.get("id")
-    address = urlsplit(url) if isinstance(url,str) else None
-    if (not address or address.scheme!="https" or address.netloc!="checkout.stripe.com" or
-        not isinstance(checkout_id,str) or not re.fullmatch(r"cs_(?:test|live)_[A-Za-z0-9]+",checkout_id) or
-        len(checkout_id)>128 or session.get("status")!="open" or
-        session.get("livemode")!=(mode=="正式") or session.get("mode")!="payment" or
-        session.get("client_reference_id")!=payment["order_ref"] or
-        session.get("amount_total")!=payment["amount_minor"] or session.get("currency")!=payment["currency"]):
-        raise IntakeError("Stripe 未返回有效的支付会话，请联系管理员。",502)
-    execute("UPDATE adoption_payments SET checkout_session=%s,checkout_mode=%s WHERE id=%s",(checkout_id,mode,payment["id"]))
-    return {"checkout_url":url,"message":"已打开 Stripe 支付页面。"}
-
-
-def receive_stripe(event):
-    kind = event.get("type")
-    if kind not in ("checkout.session.completed","checkout.session.async_payment_succeeded"):
-        return None,False
-    event_id = identifier(event.get("id"))
-    try:
-        session = event["data"]["object"]
-        reference = identifier(session["metadata"]["order_ref"],"支付订单号",32)
-        checkout_id = identifier(session["id"],"支付会话编号")
-        at = datetime.fromtimestamp(event["created"])
-        if session["object"]!="checkout.session" or session["mode"]!="payment" or type(event["livemode"]) is not bool:
-            raise ValueError()
-    except (TypeError,KeyError,AttributeError,ValueError,OverflowError,OSError):
-        raise IntakeError("Stripe 回调结构无效。") from None
-    payment = first("""SELECT p.*,x.organization_id FROM adoption_payments p JOIN agreements a ON a.id=p.agreement_id
-                       JOIN applications q ON q.id=a.application_id JOIN v_adoption_objects x ON x.id=q.adoption_target_id
-                       WHERE p.order_ref=%s""",(reference,))
-    if payment:
-        first("SELECT id FROM adoption_payments WHERE id=%s FOR UPDATE",(payment["id"],))
-        payment = first("SELECT p.*, %s AS organization_id FROM adoption_payments p WHERE id=%s",
-                        (payment["organization_id"],payment["id"]))
-    intent = session.get("payment_intent")
-    paid = session.get("payment_status")=="paid"
-    mode = "正式" if event["livemode"] else "测试"
-    amount,currency = session.get("amount_total"),session.get("currency")
-    status,note = "待核验","平台已确认会话，仍在等待成功付款通知。"
-    if (not payment or payment["checkout_session"]!=checkout_id or payment["checkout_mode"]!=mode or
-        type(amount) is not int or amount!=payment["amount_minor"] or currency!=payment["currency"]):
-        status,note = "异常","支付回调和本地订单、会话、币种或金额不一致。"
-    elif paid:
-        prior = first("SELECT order_ref FROM adoption_payments WHERE payment_intent=%s",(intent,)) if isinstance(intent,str) else None
-        if (not isinstance(intent,str) or len(intent)>128 or not re.fullmatch("pi_[A-Za-z0-9]+",intent) or
-            (prior and prior["order_ref"]!=reference) or
-            (payment["payment_intent"] and payment["payment_intent"]!=intent)):
-            status,note = "异常","付款交易编号无效或已关联其他订单。"
-        else:
-            status,note = "已核验","签名、会话、金额和币种均已校验，交易已入账。"
-    data = {"订单号":reference,"支付会话":checkout_id,"模式":mode,"币种":currency,
-            "金额（分）":amount,"付款状态":session.get("payment_status"),"交易编号":intent}
-    options = {"subject":("adoption_payments",payment["id"]),"org":payment["organization_id"]} if payment else {"org":None}
-    with db().cursor() as cursor:
-        row,created = record_event(cursor,event_key("支付平台","Stripe",event_id),kind="认养支付回调",
-                                   at=at,payload=data,status=status,note=note,
-                                   fingerprint_value=fingerprint(data|{"事件类型":kind,"采集时间":at}),**options)
-    if created and status=="已核验" and payment["status"]!="已支付":
-        execute("""UPDATE adoption_payments SET status='已支付',payment_intent=%s,paid_at=%s WHERE id=%s""",
-                (intent,at,payment["id"]))
-    return row,created

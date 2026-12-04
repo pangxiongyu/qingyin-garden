@@ -1,11 +1,10 @@
 """Scoped datasets and drill-downs for operational visualizations."""
 from datetime import date, timedelta
 
-from catalog import HEALTH, MODULES, NOTICE_ORIGINS
+from catalog import HEALTH, MODULES, NOTICE_ORIGINS, SOURCES
 from repository import Problem, first, member, module, query, rendered, scalar, source
 from workbench import date_interval
 
-SOURCES = ("人工", "设备", "气象接入", "城管平台", "支付平台", "AI识别")
 FACILITY_STATES = ("正常", "故障", "停用")
 HEALTH_STATES = tuple(HEALTH.split())
 DISTRICT_FIELDS = {"green_sites": "t.district", "facilities": "g.district", "inspections": "g.district"}

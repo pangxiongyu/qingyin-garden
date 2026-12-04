@@ -545,7 +545,6 @@ document.addEventListener("submit",async event=>{
     }
     const result=await api(command.url,values,command.method);
     if (!form.isConnected) return;
-    if (result.checkout_url) { location.assign(result.checkout_url); return; }
     if (result.open_record) { await detail(result.open_record.module, result.open_record.id); return; }
     close(); toast(result.rework_id?`已创建返工工单 #${result.rework_id}`:result.message); await render();
   } catch(problem) { error.textContent=problem.message;error.hidden=false; }

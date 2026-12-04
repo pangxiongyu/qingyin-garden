@@ -225,14 +225,14 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 CREATE TABLE IF NOT EXISTS ingestion_events (
  id INT AUTO_INCREMENT PRIMARY KEY,
- source ENUM('人工','设备','气象接入','城管平台','支付平台','AI识别') NOT NULL,
+ source ENUM('人工','设备','气象接入','城管平台','AI识别') NOT NULL,
  provider VARCHAR(48) COLLATE utf8mb4_bin NOT NULL,
  external_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
  kind VARCHAR(40) NOT NULL, organization_id INT NULL,
  observed_at DATETIME NOT NULL, received_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  status ENUM('待核验','异常','已核验') NOT NULL, quality_note VARCHAR(240) NOT NULL,
  payload JSON NOT NULL, fingerprint CHAR(64) NULL,
- subject_type ENUM('moisture_readings','monitoring','feedback','facilities','adoption_payments') NULL,
+ subject_type ENUM('moisture_readings','monitoring','feedback','facilities') NULL,
  subject_id INT NULL, reviewer_id INT NULL, reviewed_at DATETIME NULL,
  UNIQUE(source,provider,external_id),
  FOREIGN KEY(organization_id) REFERENCES organizations(id),
@@ -240,16 +240,4 @@ CREATE TABLE IF NOT EXISTS ingestion_events (
  CHECK((subject_type IS NULL)=(subject_id IS NULL)),
  INDEX ix_ingestion_org_status(organization_id,status,received_at,id),
  INDEX ix_ingestion_subject(subject_type,subject_id,source)
-);
-CREATE TABLE IF NOT EXISTS adoption_payments (
- id INT AUTO_INCREMENT PRIMARY KEY, agreement_id INT NOT NULL UNIQUE,
- order_ref CHAR(32) COLLATE utf8mb4_bin NOT NULL UNIQUE,
- amount_minor BIGINT UNSIGNED NOT NULL CHECK(amount_minor>0),
- currency CHAR(3) NOT NULL DEFAULT 'cny', status ENUM('待支付','已支付') NOT NULL DEFAULT '待支付',
- checkout_session VARCHAR(128) COLLATE utf8mb4_bin NULL UNIQUE, checkout_mode ENUM('测试','正式') NULL,
- payment_intent VARCHAR(128) COLLATE utf8mb4_bin NULL UNIQUE, paid_at DATETIME NULL,
- created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY(agreement_id) REFERENCES agreements(id),
- CHECK((checkout_session IS NULL)=(checkout_mode IS NULL)),
- CHECK((status='已支付')=(paid_at IS NOT NULL AND payment_intent IS NOT NULL AND checkout_session IS NOT NULL))
 );
