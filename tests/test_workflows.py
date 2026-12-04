@@ -493,6 +493,22 @@ class WorkflowTests(unittest.TestCase):
                 alerts = self.sql("SELECT id FROM notices WHERE kind='植保预警' AND source_id=%s", (record_id,))
                 self.assertEqual(len(alerts), int(expected))
 
+    def test_pest_ledger_separates_exact_id_and_content_search(self):
+        self.sign_in("pest")
+        exact = self.client.get("/api/modules/monitoring", query_string={"q":"1","mode":"id"})
+        self.assertEqual(exact.status_code, 200, exact.json)
+        self.assertEqual([row["id"] for row in exact.json["rows"]], [1])
+        for q in ("#1", " 1 "):
+            with self.subTest(q=q):
+                response = self.client.get("/api/modules/monitoring", query_string={"q":q,"mode":"id"})
+                self.assertEqual([row["id"] for row in response.json["rows"]], [1])
+        non_numeric = self.client.get("/api/modules/monitoring", query_string={"q":"槐蚜","mode":"id"})
+        self.assertEqual(non_numeric.json["total"], 0)
+        content = self.client.get("/api/modules/monitoring", query_string={"q":"槐蚜","mode":"content"})
+        self.assertGreater(content.json["total"], 0)
+        host = self.client.get("/api/modules/pests", query_string={"q":"国槐","mode":"content"})
+        self.assertGreater(host.json["total"], 0)
+
     def test_workbench_statistics_and_handover_follow_account_scope(self):
         self.sign_in("admin")
         response = self.client.get("/api/charts?days=30")

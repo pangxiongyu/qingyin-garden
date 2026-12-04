@@ -141,9 +141,10 @@ async function render() {
   stopHomePreviews?.();
   stopHomePreviews = null;
   const key = readRoute();
+  const pestSearch = mod(key)?.group === "病虫害防治";
   const orderQueue = key === "work_orders" && routeParams().get("preset") === "queue";
   const changed = state.route !== key || state.orderQueue !== orderQueue;
-  if (changed) { state.query=""; state.status=""; state.pageNo=1; }
+  if (changed) { state.query=""; state.status=""; state.searchMode="content"; state.pageNo=1; }
   state.route=key;
   state.orderQueue = orderQueue;
   const group = key.startsWith("group/") ? key.slice(6) : "";
@@ -217,14 +218,20 @@ async function render() {
         </div>${table(data.columns,data.rows)}${pagination(data)}</section>`;
     } else if (mod(key)) {
       const args=new URLSearchParams({q:state.query,status:state.status,page:state.pageNo});
+      if (pestSearch) args.set("mode", state.searchMode);
       if (orderQueue) args.set("preset", "queue");
       const data=await api("modules/"+key+"?"+args);
       if (version!==state.version) return;
       const showAll = orderQueue ? `<a class="btn" href="${link("work_orders")}">全部工单</a>` : "";
       const create = data.can_create ? btn("新增记录",`data-create="${key}"`,"plus",true) : "";
+      const modeSelect = pestSearch ? `<select name="mode" aria-label="检索方式">
+        <option value="content" ${state.searchMode==="content"?"selected":""}>内容检索</option>
+        <option value="id" ${state.searchMode==="id"?"selected":""}>编号检索</option></select>` : "";
+      const placeholder = state.searchMode==="id" ? "输入编号，精确匹配" : "搜索名称、内容等";
       main.innerHTML = heading(orderQueue ? label : data.label,showAll+create)+
         `<section class="panel records"><form id="search-form" class="filters"><div class="filter-query">
-        <label class="search">${icon("search",16)}<input name="q" aria-label="搜索台账" placeholder="搜索编号或内容" value="${esc(state.query)}"></label>
+        ${modeSelect}
+        <label class="search">${icon("search",16)}<input name="q" aria-label="搜索台账" placeholder="${placeholder}" value="${esc(state.query)}"></label>
         ${data.statuses.length?`<select name="status" aria-label="状态"><option value="">全部状态</option>${data.statuses.map(s => `<option ${s===state.status?"selected":""}>${esc(s)}</option>`).join("")}</select>`:""}
         <button class="btn" type="submit">查询</button>${state.query||state.status?btn("重置","data-reset"):""}</div></form>
         ${table(data.columns,data.rows,key)}${pagination(data)}</section>`;
@@ -403,7 +410,7 @@ function openAnalysisChart(target, id, category) {
 
 async function start() {
   state.boot=await api("bootstrap");
-  panel=null; expanded=""; currentReport=""; state.pageNo=1; state.query=""; state.status="";
+  panel=null; expanded=""; currentReport=""; state.pageNo=1; state.query=""; state.status=""; state.searchMode="content";
   scheduleTab = "queue"; chartDays = 30; inboxFilter = "all"; state.dash = null;
   shell();
   if (readRoute() !== "home") refreshUnread();
@@ -489,17 +496,26 @@ document.addEventListener("click",async event=>{
     else if (data.edit) await showForm("modules/"+data.edit+"/"+data.id+"/form","PUT","编辑 · "+mod(data.edit).label);
     else if (data.act) await showForm("modules/"+data.key+"/"+data.id+"/actions/"+data.act,"POST","确认操作");
     else if (data.page) { state.pageNo=Number(data.page); await render(); }
-    else if ("reset" in data) { state.query="";state.status="";state.pageNo=1;await render(); }
+    else if ("reset" in data) { state.query="";state.status="";state.searchMode="content";state.pageNo=1;await render(); }
     else if ("refresh" in data) await render();
     else if ("retry" in data) await start();
   } catch(error) { button.disabled=false; toast(error.message); }
+});
+document.addEventListener("change",event=>{
+  const mode=event.target.closest('#search-form select[name="mode"]');
+  if (!mode) return;
+  state.searchMode=mode.value==="id"?"id":"content";
+  const input=mode.form.querySelector('input[name="q"]');
+  if (input) input.placeholder=state.searchMode==="id"?"输入编号，精确匹配":"搜索名称、内容等";
 });
 document.addEventListener("submit",async event=>{
   const form=event.target;
   event.preventDefault();
   const values=Object.fromEntries(new FormData(form));
   if (form.id==="search-form") {
-    state.query=values.q;state.status=values.status||"";state.pageNo=1;await render();return;
+    state.query=values.q;state.status=values.status||"";
+    if (values.mode) state.searchMode=values.mode==="id"?"id":"content";
+    state.pageNo=1;await render();return;
   }
   if (form.id==="nearby-form") {
     if(Boolean(values.longitude)!==Boolean(values.latitude)){ toast("请同时填写经度和纬度。");return; }
