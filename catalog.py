@@ -96,7 +96,7 @@ MODULES = {
         R("rework_of_id","返工来源","work_orders",True),org="g.organization_id",joins=SITE_JOIN,team="t.team_id",order="t.due_at DESC,t.id DESC"),
     "work_logs": ledger("作业记录",1,ORDER,"admin crew","work_order_id user_id started_at ended_at hours",
         R("work_order_id","工单","work_orders"),F("started_at","开工时间","datetime-local"),F("ended_at","结束时间","datetime-local"),
-        F("content","作业内容","textarea"),F("hours","投入工时","number"),F("photo","现场照片","image",optional=True),F("weather","天气条件"),
+        F("content","作业内容","textarea"),F("hours","投入工时","number",optional=True),F("photo","现场照片","image",optional=True),F("weather","天气条件"),
         R("user_id","作业人员","users"),org="g.organization_id",team="w.team_id",
         joins="JOIN work_orders w ON w.id=t.work_order_id JOIN green_sites g ON g.id=w.green_site_id"),
     "material_usage": ledger("物料消耗",1,ORDER,"admin crew","work_log_id material_id quantity unit unit_price",
@@ -207,3 +207,9 @@ READONLY = {
 
 def editable_fields(key):
     return [f for f in MODULES[key].fields if f.key not in READONLY.get(key, "").split()]
+
+# 随主记录一起提交的关联明细：不是主表的列，由 create_record 拆分后写入各自的明细表。
+COMPOSITE = {
+    "work_logs": (R("material_id", "消耗物料", "materials", True),
+                  F("quantity", "领用数量", "number", optional=True)),
+}

@@ -1,10 +1,10 @@
 """Transactional business actions. The caller commits only after audit succeeds."""
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 import json
 
 from flask import g
-from catalog import E, F, R, HEALTH, PROJECTS, RESOURCE, editable_fields
+from catalog import COMPOSITE, E, F, R, HEALTH, PROJECTS, RESOURCE, editable_fields
 from db.core import hash_password
 from db.weather import models_for_facility
 from integrations import checkout, identify_monitoring, prepare_payment, review_event, store_manual, sync_manual_review
@@ -124,6 +124,30 @@ def validate_account(values):
         else:
             require(not values["team_id"],"仅班组长账号绑定班组。")
 
+def work_hours(started, ended):
+    """工时由起止时间折算，向下取两位小数，保证不超过库内 hours<=时长 的约束。"""
+    require(ended>started,"结束时间须晚于开始时间。")
+    hours = (Decimal((ended-started).total_seconds())/Decimal(3600)).quantize(Decimal("0.01"),rounding=ROUND_DOWN)
+    require(hours>0,"作业时长不足 1 分钟，请核对起止时间。")
+    return hours
+
+def usage_values(payload):
+    """作业记录随单提交的一份物料明细；两项都为空表示本次不领用。"""
+    values = values_for(COMPOSITE["work_logs"], payload)
+    material, quantity = values["material_id"], values["quantity"]
+    if material is None and quantity is None:
+        return None
+    require(material is not None, "请选择消耗物料，或清空领用数量。")
+    require(quantity is not None, "请填写领用数量。")
+    require(quantity > 0, "领用数量须大于 0。")
+    return {"material_id": material, "quantity": quantity}
+
+def add_usage(work_log_id, usage):
+    """逐项扣减库存并留存领用时的单位与单价，规则见 material_stock 触发器。"""
+    usage_id = insert("material_usage", {**usage, "work_log_id": work_log_id, "unit": "", "unit_price": 0})
+    audit("material_usage", usage_id, "新增", {"work_log_id": work_log_id, **usage})
+    return usage_id
+
 def create_record(key,payload):
     meta = module(key)
     if not member(meta.create):
@@ -153,11 +177,12 @@ def create_record(key,payload):
             order = raw_record("work_orders",values["work_order_id"],lock=True)
             require(order["status"]=="作业中","只有作业中的工单可以登记作业。")
             require(values["started_at"]>=order["dispatched_at"] and values["ended_at"]<=NOW(),"作业时间须在派单之后且不晚于当前时间。")
+            values["hours"] = work_hours(values["started_at"],values["ended_at"])
             values["user_id"] = actor
         case "material_usage":
             log = raw_record("work_logs",values["work_log_id"])
             order = raw_record("work_orders",log["work_order_id"],lock=True)
-            require(order["status"]=="作业中","工单已停止登记物料。")
+            require(order["status"] in ("作业中","已完工"),"只有作业中或已完工的工单可以登记物料。")
             values.update(unit="",unit_price=0)
         case "monitoring":
             pest = raw_record("pests",values["pest_id"])
@@ -220,7 +245,10 @@ def create_record(key,payload):
             require(1<=values["period"]<=periods,"履约期次超出协议周期。")
             require(agreement["signed_at"]<=values["fulfilled_at"]<=NOW(),"履约时间须在签约后且不晚于当前时间。")
             values["reviewer_id"] = actor
+    usage = usage_values(payload) if key=="work_logs" else None
     row_id = insert(key,values)
+    if usage:
+        add_usage(row_id,usage)
     if key=="agreements":
         prepare_payment(row_id,values["amount"])
     store_manual(key,row_id,values)
