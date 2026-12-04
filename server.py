@@ -379,7 +379,7 @@ def create_app():
         elif source_id and key=="fulfillments":
             raw_record("agreements",source_id)
             preset={"agreement_id":source_id}
-        return jsonify(fields=[{**field_spec(f,preset.get(f.key),work_order=key=="work_orders"),"locked":f.key in preset}
+        return jsonify(fields=[{**field_spec(f,preset.get(f.key),work_order=key=="work_orders",adoption_target=key=="adoption_targets"),"locked":f.key in preset}
                                for f in editable_fields(key)])
 
     @app.get("/api/modules/<key>/<int:row_id>/form")

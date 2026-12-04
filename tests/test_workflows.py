@@ -49,6 +49,33 @@ class WorkflowTests(unittest.TestCase):
             cur.execute(statement,args)
             return cur.fetchall()
 
+    def test_new_adoption_target_matches_one_available_resource(self):
+        self.sign_in("manager")
+        route = "/api/modules/adoption_targets"
+        resources = (("绿地", "green_site_id", "green_sites"),
+                     ("古树名木", "ancient_tree_id", "ancient_trees"),
+                     ("设施", "facility_id", "facilities"))
+        for kind, field, table in resources:
+            with self.subTest(kind=kind):
+                with transaction() as con, con.cursor() as cur:
+                    columns = [r["Field"] for r in self.sql(f"SHOW COLUMNS FROM {table}")
+                               if r["Field"] not in ("id", "code")]
+                    names = ",".join(columns)
+                    cur.execute(f"INSERT INTO {table}(code,{names}) SELECT %s,{names} FROM {table} WHERE id=1",
+                                ("ADOPT-TEST-" + table,))
+                    asset = cur.lastrowid
+                def candidates():
+                    fields = self.client.get(route + "/form").json["fields"]
+                    return next(f["options"] for f in fields if f.get("adoption_type") == kind)
+                self.assertIn(asset, [o["value"] for o in candidates()])
+                data = {"object_type":kind, field:asset}
+                self.add("adoption_targets", data)
+                self.assertNotIn(asset, [o["value"] for o in candidates()])
+                retry = self.client.post(route, json=data)
+                self.assertEqual(retry.status_code,409)
+                self.assertIn("已有认养项目",retry.json["error"])
+        self.add("adoption_targets", {"object_type":"古树名木","ancient_tree_id":1,"facility_id":1},409)
+
     def test_device_channels_keep_quality_and_reject_conflicting_replays(self):
         token = "d"*48
         configs = {"air-1":{"secret":token,"facility_code":"SS-001","metrics":["air_humidity"]},
