@@ -191,14 +191,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/modules/work_orders/2").status_code,404)
         self.action("work_orders",order,"start")
         self.action("work_orders",order,"finish",status=409)
-        log=self.add("work_logs",{"work_order_id":order,"started_at":at(timedelta(hours=-2)),"ended_at":at(timedelta(hours=-1)),
-                                  "content":"检查边界并修剪，完成现场清点","hours":"0.75","weather":"晴"})
         stock=self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"]
+        entry={"work_order_id":order,"started_at":(past+timedelta(hours=1)).isoformat(),
+               "ended_at":(past+timedelta(hours=2)).isoformat(),"content":"检查边界并修剪，完成现场清点","weather":"晴"}
+        self.add("work_logs",{**entry,"material_id":1,"quantity":"999999"},409)
+        self.assertFalse(self.sql("SELECT id FROM work_logs WHERE work_order_id=%s",(order,)))
+        log=self.add("work_logs",{**entry,"material_id":1,"quantity":"1"})
+        self.assertEqual(self.sql("SELECT hours FROM work_logs WHERE id=%s",(log,))[0]["hours"],Decimal("1.00"))
+        self.assertEqual(self.sql("SELECT quantity FROM material_usage WHERE work_log_id=%s",(log,))[0]["quantity"],Decimal("1.00"))
         self.add("material_usage",{"work_log_id":log,"material_id":1,"quantity":"999999"},409)
-        self.assertEqual(self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"],stock)
-        self.add("material_usage",{"work_log_id":log,"material_id":1,"quantity":"2"})
-        self.assertEqual(self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"],stock-2)
+        self.assertEqual(self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"],stock-1)
         self.action("work_orders",order,"finish")
+        self.add("material_usage",{"work_log_id":log,"material_id":1,"quantity":"2"})
+        self.assertEqual(self.sql("SELECT stock FROM materials WHERE id=1")[0]["stock"],stock-3)
         self.sign_in("manager")
         rework=self.action("work_orders",order,"inspect",{"decision":"返工","note":"东侧漏修，请补做","due_at":at(timedelta(days=5))})["rework_id"]
         self.action("work_orders",order,"inspect",{"decision":"通过","note":"二次重复验收"},403)
@@ -307,8 +312,16 @@ class WorkflowTests(unittest.TestCase):
         agreement={"application_id":application,"signed_at":at(),"cycle":"季"}
         self.add("agreements",agreement,409)
         self.action("applications",application,"review",{"decision":"通过","note":"核对材料，准予认养"})
+        application_detail = self.client.get(f"/api/modules/applications/{application}").json
+        self.assertIn("agreements",[link["module"] for link in application_detail["create_related"]])
+        form = self.client.get(f"/api/modules/agreements/form?source={application}").json
+        source = next(field for field in form["fields"] if field["key"]=="application_id")
+        self.assertTrue(source["locked"])
+        self.assertEqual(source["value"],application)
         signed=self.add("agreements",{**agreement,"signed_at":at()})
         self.add("agreements",{**agreement,"signed_at":at()},409)
+        application_detail = self.client.get(f"/api/modules/applications/{application}").json
+        self.assertEqual([(link["module"],link["id"]) for link in application_detail["related"]],[("agreements",signed)])
         self.action("agreements",signed,"publish")
         self.assertTrue(any(x["id"]==signed for x in self.client.get("/api/public").json["agreements"]))
         self.action("feedback",feedback,"resolve",{"reply":"未经受理就回复"},403)

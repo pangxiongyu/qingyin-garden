@@ -12,7 +12,7 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 from pymysql import MySQLError
 
 from analytics import analysis, analysis_records
-from catalog import ALL, FACILITY, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
+from catalog import ALL, COMPOSITE, FACILITY, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
 from db.core import PASSWORD_SCHEME, SIMPLE_DATA, hash_password, verify_password
 from operations import actions_for, create_record, edit_record, fields_for_action, perform
 from repository import Problem, audit, content_search_expressions, db, execute, field_spec, first, insert, label, member, module, query, raw_record, rendered, scalar, scope, source
@@ -351,8 +351,14 @@ def create_app():
         elif source_id and key=="fulfillments":
             raw_record("agreements",source_id)
             preset={"agreement_id":source_id}
-        return jsonify(fields=[{**field_spec(f,preset.get(f.key),work_order=key=="work_orders",adoption_target=key=="adoption_targets"),"locked":f.key in preset}
-                               for f in editable_fields(key)])
+        fields = [{**field_spec(f,preset.get(f.key),work_order=key=="work_orders",adoption_target=key=="adoption_targets"),
+                   "locked":f.key in preset} for f in editable_fields(key)]
+        fields += [field_spec(f) for f in COMPOSITE.get(key,())]
+        if key=="work_logs":
+            for item in fields:
+                if item["key"]=="hours":
+                    item["computed"] = True
+        return jsonify(fields=fields)
 
     @app.get("/api/modules/<key>/<int:row_id>/form")
     def edit_form(key,row_id):

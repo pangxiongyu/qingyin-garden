@@ -285,6 +285,10 @@ function field(f, emptyLabel = "请选择") {
   const value=esc(f.value??"");
   const required=f.required?"required":"";
   const key=esc(f.key);
+  if (f.computed) {
+    return `<label class="field"><span>${esc(f.label)}</span>
+      <input name="${key}" type="number" step="0.01" value="${value}" readonly aria-readonly="true" placeholder="按起止时间自动计算"></label>`;
+  }
   if (f.locked) {
     const choice=f.options.find(option=>String(option.value)===String(f.value));
     return `<div class="field"><span>${esc(f.label)}</span><b>${esc(choice?.label ?? f.value)}</b>
@@ -582,6 +586,11 @@ document.addEventListener("change",async event=>{
   if (orderForm?.hasAttribute("data-work-order") && ["plan_id", "green_site_id"].includes(event.target.name)) {
     syncOrderForm(orderForm, activeForm.fields);
     $(".form-error", orderForm).hidden = true;
+  }
+  const recordForm = event.target.form;
+  if (recordForm?.id === "record-form" && recordForm.elements.hours && ["started_at", "ended_at"].includes(event.target.name)) {
+    const span = (new Date(recordForm.elements.ended_at.value) - new Date(recordForm.elements.started_at.value)) / 3600000;
+    recordForm.elements.hours.value = Number.isFinite(span) && span > 0 ? (Math.floor(span * 100) / 100).toFixed(2) : "";
   }
   if (event.target.id === "report-select") {
     state.pageNo = 1;
