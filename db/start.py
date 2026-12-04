@@ -307,11 +307,6 @@ def start():
         invoke_sql(b"CALL refresh_notices();")
     (RUNTIME/'schema-ready-v3').touch(exist_ok=True)
     (RUNTIME/'schema-ready-v4').touch(exist_ok=True)
-    if not (RUNTIME/'schema-ready-v5').exists():
-        if not fresh:
-            invoke_sql((ROOT/'db'/'schema.sql').read_bytes())
-        invoke_sql((ROOT/'db'/'ingestion_backfill.sql').read_bytes())
-        (RUNTIME/'schema-ready-v5').touch()
     if fresh:
         (RUNTIME/'schema-ready-v6').touch()
     else:

@@ -3,11 +3,10 @@ import argparse
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
-import os
 from pathlib import Path
 import re
 import secrets
-from threading import Event, Lock, Thread
+from threading import Lock
 from time import monotonic
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 from pymysql import MySQLError
@@ -15,9 +14,6 @@ from pymysql import MySQLError
 from analytics import analysis, analysis_records
 from catalog import ALL, FACILITY, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
 from db.core import PASSWORD_SCHEME, SIMPLE_DATA, hash_password, verify_password
-from db.ingestion import IntakeError, authenticate_city
-from db.weather import WeatherError, receive_sensor, weather_loop
-from integrations import city_status, city_ticket, receive_measurement, result as intake_result
 from operations import actions_for, create_record, edit_record, fields_for_action, perform
 from repository import Problem, audit, content_search_expressions, db, execute, field_spec, first, insert, label, member, module, query, raw_record, rendered, scalar, scope, source
 from workbench import chart_records, charts, handover, notifications, read_notice, unread_count
@@ -95,8 +91,7 @@ def create_app():
                 raise Problem("请从系统页面提交操作。",403)
             if request.path!="/api/photos" and not request.is_json:
                 raise Problem("请提交 JSON 数据。",415)
-        if (request.path in ("/api/health","/api/public","/api/sensors/moisture") or
-            request.endpoint in ("ingest_device","ingest_city","ingest_city_status")):
+        if request.path in ("/api/health","/api/public"):
             return
         g.user = None
         now,key = monotonic(),ticket()
@@ -130,14 +125,6 @@ def create_app():
     @app.errorhandler(Problem)
     def problem(error):
         return jsonify(error=error.message),error.status
-
-    @app.errorhandler(WeatherError)
-    def weather_problem(error):
-        return jsonify(error=str(error)),error.status
-
-    @app.errorhandler(IntakeError)
-    def intake_problem(error):
-        return jsonify(error=str(error)),error.status
 
     @app.errorhandler(MySQLError)
     def sql_error(error):
@@ -272,13 +259,6 @@ def create_app():
             related.append({"module":key,"id":row["rework_of_id"],"label":"查看返工来源"})
         if key=="agreements":
             related.append({"module":"applications","id":row["application_id"],"label":"查看认养申请"})
-        if key=="ingestion_events" and row["subject_type"] and member(MODULES[row["subject_type"]].roles):
-            related.append({"module":row["subject_type"],"id":row["subject_id"],"label":"查看关联业务记录"})
-        if key in ("monitoring","moisture_readings","feedback","facilities") and member(MODULES["ingestion_events"].roles):
-            select, params = source("ingestion_events",MODULES["ingestion_events"])
-            for item in query(f"""SELECT t.id,t.source,t.kind {select} AND t.subject_type=%s AND t.subject_id=%s
-                                  ORDER BY t.id DESC LIMIT 5""",[*params,key,row_id]):
-                related.append({"module":"ingestion_events","id":item["id"],"label":f"{item['source']} · {item['kind']}"})
         create_related = []
         if key in ("monitoring","treatment_plans","treatments","irrigation_advice","irrigation","moisture_readings","facilities"):
             related, create_related = workflow_links(key,row,related)
@@ -363,10 +343,7 @@ def create_app():
         item = next((a for a in actions_for(key,row) if a[0]==action),None)
         if not item:
             raise Problem("该操作不可用。",403)
-        hints = {
-            "identify":"确认后会把这张监测照片发送至 DeepSeek。请仅提交植被照片，识别结果需要人工核验。",
-        }
-        return jsonify(label=item[1],hint=hints.get(action),fields=[
+        return jsonify(label=item[1],fields=[
             field_spec(f,row.get(f.key) if action in ("propose","access","assign_role") else None)
             for f in fields_for_action(key,item)])
 
@@ -388,40 +365,6 @@ def create_app():
         db().commit()
         result.setdefault("message","操作已完成")
         return jsonify(result)
-
-    @app.post("/api/sensors/moisture")
-    def sensor_moisture():
-        scheme, _, token = request.headers.get("Authorization","").partition(" ")
-        if scheme.lower()!="bearer" or not token:
-            raise WeatherError("设备认证失败。",401)
-        row_id, created = receive_sensor(data(),token)
-        return jsonify(id=row_id,created=created),201 if created else 200
-
-    @app.post("/api/ingestion/devices")
-    def ingest_device():
-        scheme, _, token = request.headers.get("Authorization","").partition(" ")
-        if scheme.lower()!="bearer" or not token:
-            raise IntakeError("设备认证失败。",401)
-        row, created = receive_measurement(data(),token)
-        db().commit()
-        return jsonify(intake_result(row,created)),201 if created else 200
-
-    def authorized_city(provider):
-        return authenticate_city(provider,request.headers.get("X-Garden-Timestamp",""),
-                                 request.headers.get("X-Garden-Signature",""),request.method,request.path,
-                                 request.get_data(cache=True))
-
-    @app.post("/api/ingestion/city/<provider>")
-    def ingest_city(provider):
-        configuration = authorized_city(provider)
-        row, created = city_ticket(provider,configuration,data())
-        db().commit()
-        return jsonify(intake_result(row,created)),201 if created else 200
-
-    @app.get("/api/ingestion/city/<provider>/<external_id>")
-    def ingest_city_status(provider,external_id):
-        authorized_city(provider)
-        return jsonify(city_status(provider,external_id))
 
     @app.post("/api/photos")
     def upload_photo():
@@ -515,13 +458,12 @@ def create_app():
 
     @app.get("/api/analysis")
     def visual_analysis():
-        return jsonify(analysis(request.args.get("days",30,type=int), request.args.get("district",""),
-                                request.args.get("source","")))
+        return jsonify(analysis(request.args.get("days",30,type=int), request.args.get("district","")))
 
     @app.get("/api/analysis/<chart_id>/records")
     def visual_analysis_records(chart_id):
         return jsonify(analysis_records(chart_id, request.args.get("category",""), request.args.get("days",30,type=int),
-                                        request.args.get("district",""), request.args.get("source",""),
+                                        request.args.get("district",""),
                                         request.args.get("page",1,type=int)))
 
     @app.get("/api/handover")
@@ -593,18 +535,4 @@ def create_app():
 if __name__=="__main__":
     args=argparse.ArgumentParser()
     args.add_argument("--port",type=int,default=8767)
-    app=create_app()
-    weather_codes={code.strip() for code in os.getenv("GARDEN_WEATHER_FACILITIES","").split(",") if code.strip()}
-    stop=Event()
-    if weather_codes:
-        try:
-            minutes=int(os.getenv("GARDEN_WEATHER_SYNC_MINUTES","60"))
-            if minutes<5:
-                raise ValueError
-        except ValueError:
-            args.error("GARDEN_WEATHER_SYNC_MINUTES 须为至少 5 分钟的整数")
-        Thread(target=weather_loop,args=(weather_codes,minutes,stop,app.logger),daemon=True).start()
-    try:
-        app.run(host="127.0.0.1",port=args.parse_args().port,threaded=True)
-    finally:
-        stop.set()
+    create_app().run(host="127.0.0.1",port=args.parse_args().port,threaded=True)

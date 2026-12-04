@@ -67,10 +67,6 @@ def main():
                           WHERE a.username='admin' AND m.id BETWEEN 1 AND 12 AND p.method='物理'
                             AND p.details=%s AND g.code=CONCAT('GD-',LPAD(m.id,3,'0'))
                             AND p.title=CONCAT(g.name,'复巡防治方案（验收演示）')""", (REPAIR_DETAILS,))
-        cursor.execute("""UPDATE ingestion_events
-                          SET payload=JSON_SET(payload,'$.description','模拟步道指示牌需要现场核查。')
-                          WHERE source='城管平台' AND provider='demo-city' AND external_id LIKE 'demo-%'
-                            AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.description'))='演示来件。模拟步道指示牌需要现场核查。'""")
     action = "新增" if inserted else "已有"
     print(f"补录防治方案 {plans} 条、通知已读 {reads} 条，{action} 100 平方米监测样本 #{record_id}。")
     print(f"{SITE_CODE} 课程流程样例{'已导入' if added_suite else '已存在'}。")

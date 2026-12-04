@@ -2,10 +2,10 @@
 from argparse import ArgumentParser
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_CEILING
+import json
 from secrets import token_hex
 
 from .core import ROOT, transaction
-from .ingestion import document, event_key, record_event, record_moisture, telemetry
 
 SITE_CODE = "GD-QX-01"
 SITE_NAME = "清溪青禾园"
@@ -16,7 +16,7 @@ IMPORT_ACTION = "导入台账"
 
 
 def rename_legacy_samples(cur):
-    cur.execute("""SELECT g.id,g.organization_id,a.id AS audit_id FROM green_sites g
+    cur.execute("""SELECT g.id,a.id AS audit_id FROM green_sites g
                    JOIN audit_log a ON a.entity='green_sites' AND a.row_id=g.id
                    WHERE g.code='GD-DEMO-001' AND a.operation='导入课程样例'
                      AND JSON_UNQUOTE(JSON_EXTRACT(a.changes,'$.sample'))='course-v1' FOR UPDATE""")
@@ -52,31 +52,9 @@ def rename_legacy_samples(cur):
                        a.contact=IF(a.contact='课程演示','站内联系',a.contact)
                    WHERE o.green_site_id=%s AND a.applicant_name IN ('【演示】待审核认养人','【演示】待签约认养人','【演示】志愿养护小组')""", (site,))
     cur.execute("""UPDATE feedback SET name=IF(name='【演示】社区居民','社区居民',name),
-                     contact=CASE contact WHEN '课程演示' THEN '站内联系' WHEN '课程演示·城管' THEN '本地模拟·城管' ELSE contact END,
+                     contact=IF(contact='课程演示','站内联系',contact),
                      location=IF(location='教学绿地南入口','绿地南入口',location) WHERE green_site_id=%s""", (site,))
 
-    cur.execute("""UPDATE ingestion_events e JOIN monitoring m ON m.id=e.subject_id
-                   SET e.quality_note=SUBSTRING(e.quality_note,8)
-                   WHERE e.subject_type='monitoring' AND m.green_site_id=%s AND e.source='人工'
-                     AND LEFT(e.quality_note,7)='课程演示 · '""", (site,))
-    cur.execute("""UPDATE ingestion_events e JOIN feedback f ON f.id=e.subject_id JOIN green_sites g ON g.id=f.green_site_id
-                   SET e.payload=JSON_SET(e.payload,'$."绿地"',g.name),
-                       e.quality_note=IF(e.quality_note='课程演示 · 待受理','待受理',e.quality_note)
-                   WHERE e.subject_type='feedback' AND f.green_site_id=%s AND e.source='人工'
-                     AND JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$."绿地"'))='【演示】清溪教学绿地'""", (site,))
-    cur.execute("""UPDATE ingestion_events e JOIN moisture_readings m ON m.id=e.subject_id
-                   JOIN facilities f ON f.id=m.facility_id
-                   SET e.quality_note='模拟气象模型估值。'
-                   WHERE e.subject_type='moisture_readings' AND f.green_site_id=%s AND e.source='气象接入'
-                     AND e.quality_note='课程演示 · 模拟气象模型估值。'""", (site,))
-    cur.execute("""UPDATE ingestion_events SET provider=CONCAT('本地模拟·',SUBSTRING(provider,6)),
-                     payload=CASE WHEN source='设备' THEN JSON_SET(payload,'$."设施编号"',%s)
-                         WHEN source='城管平台' THEN JSON_SET(payload,'$.green_site_code',%s,'$.description','巡查发现落叶遮挡盲道。')
-                         WHEN source='AI识别' THEN JSON_SET(payload,'$."可见现象"','配图为公园全景，缺少叶片近照。') ELSE payload END
-                   WHERE organization_id=%s AND (
-                     (provider='课程演示·遥测' AND external_id IN ('telemetry-air_temperature','telemetry-rainfall','telemetry-water_flow','telemetry-air_humidity'))
-                     OR (provider='课程演示·城管' AND external_id='ticket-review-v1')
-                     OR (provider='课程演示·DeepSeek' AND external_id='photo-review-v1'))""", (DRIP_CODE, SITE_CODE, legacy["organization_id"]))
     cur.execute("UPDATE audit_log SET operation=%s,changes=JSON_SET(changes,'$.code',%s) WHERE id=%s",
                 (IMPORT_ACTION, SITE_CODE, legacy["audit_id"]))
     return True
@@ -137,17 +115,13 @@ def add_demo_samples(cur, batch: date | None = None):
     site = add("green_sites", code=site_code, name=site_name, type="公园绿地", area=1800,
                district=actors["district"], grade="二级", built_year=now.year - 1, organization_id=org, **coords)
 
-    def journal(source, provider, external_id, kind, data, status, note, *, subject=(None, None), observed=None):
-        record_event(cur, event_key(source, provider, external_id), kind=kind, org=org,
-                     at=observed or now, payload=data, status=status, note=note, subject=subject)
-
-    add("site_changes", green_site_id=site, actor_id=actors["resource"], proposed=document({"area": 1860}))
+    add("site_changes", green_site_id=site, actor_id=actors["resource"], proposed=json.dumps({"area": 1860}))
     tree = add("ancient_trees", code=tree_code, plant_id=actors["plant"], age=146, protection="二级", health="衰弱",
                green_site_id=site, location="北侧步道树池", organization_id=org,
                designation_date=now.date() - timedelta(days=365), **coords)
     add("restorations", ancient_tree_id=tree, plan="检查树池排水与根区板结，确定复壮范围。", actor_id=actors["resource"])
     if batch:
-        add("site_changes", green_site_id=site, actor_id=actors["manager"], proposed=document({"grade": "一级"}))
+        add("site_changes", green_site_id=site, actor_id=actors["manager"], proposed=json.dumps({"grade": "一级"}))
         add("restorations", ancient_tree_id=tree, plan="分区疏松根区土壤，改善透气性并复查树势。", actor_id=actors["manager"])
     add("plantings", green_site_id=site, plant_id=actors["plant"], quantity=27, area=330,
         planted_date=now.date() - timedelta(days=700), growth="壮龄")
@@ -208,24 +182,15 @@ def add_demo_samples(cur, batch: date | None = None):
         for area in (threshold - margin, threshold, threshold + margin):
             if area <= 0:
                 continue
-            monitoring = add("monitoring", green_site_id=site, plant_id=actors["plant"], pest_id=actors["pest"],
-                             area=area, severity="中", monitored_at=measured_at, user_id=pest_user)
-            journal("人工", "植保监测", monitoring, "植保监测",
-                    {"发生面积（平方米）": area, "危害程度": "中"}, "待核验", "待审核监测面积",
-                    subject=("monitoring", monitoring), observed=measured_at)
+            add("monitoring", green_site_id=site, plant_id=actors["plant"], pest_id=actors["pest"],
+                area=area, severity="中", monitored_at=measured_at, user_id=pest_user)
     for stage, age, area in (("监测审核", 1, 124), ("方案审核", 3, 46), ("执行防治", 2, 68), ("效果复核", 12, 81)):
         monitored_at = now - timedelta(days=age)
         pending = stage == "监测审核"
         monitoring = add("monitoring", green_site_id=site, plant_id=actors["plant"], pest_id=actors["pest"],
                          area=area, severity="中", monitored_at=monitored_at, user_id=pest_user,
                          status="待审核" if pending else "已审核", image=f"/api/photos/{monitoring_photo}" if pending else None)
-        journal("人工", "植保监测", monitoring, "植保监测", {"发生面积（平方米）": area, "危害程度": "中"},
-                "待核验" if pending else "已核验", stage,
-                subject=("monitoring", monitoring), observed=monitored_at)
         if pending:
-            journal("AI识别", "本地模拟·DeepSeek", f"photo-review-{sample_key}" if batch else "photo-review-v1", "植保照片识别",
-                    {"类别": "无法判断", "可见现象": "配图为公园全景，缺少叶片近照。", "模型自报置信度": None},
-                    "待核验", "模拟识别结果，用于核验流程。", subject=("monitoring", monitoring))
             continue
         approved = stage != "方案审核"
         treatment_plan = add("treatment_plans", monitoring_id=monitoring, title=f"槐蚜防治 · {stage}", method="物理",
@@ -246,21 +211,13 @@ def add_demo_samples(cur, batch: date | None = None):
     add("inspections", facility_id=watering_station, inspector_id=facility_user, inspected_at=now - timedelta(hours=3),
         problem="过滤网积沙，已清洗。", handling="现场处理", completed_at=now - timedelta(hours=3))
 
-    for hours, moisture, rain, source, stage in (
-        (32, 23, 1, "人工", "已执行"), (20, 25, 0, "人工", "已确认"),
-        (12, 24, 0, "设备", "待确认"), (8, 30, 0, "人工", "不执行"),
-        (4, 22, 5, "气象接入", "待确认"),
+    for hours, moisture, rain, stage in (
+        (32, 23, 1, "已执行"), (20, 25, 0, "已确认"), (12, 24, 0, "待确认"),
+        (8, 30, 0, "不执行"), (4, 22, 5, "待确认"),
     ):
         measured_at = now - timedelta(hours=hours)
         reading = add("moisture_readings", facility_id=watering_station, moisture=moisture, forecast_rain=rain,
-                      measured_at=measured_at, source=source)
-        if source == "气象接入":
-            # Match the backfill identity so this labeled sample cannot produce a second provenance entry.
-            journal(source, "Open-Meteo", f"{watering_station}:{measured_at.isoformat(timespec='seconds')}",
-                    "土壤含水率", {"含水率（%）": moisture, "预报降雨（毫米）": rain}, "已核验", "模拟气象模型估值。",
-                    subject=("moisture_readings", reading), observed=measured_at)
-        else:
-            record_moisture(cur, reading, watering_station, moisture, rain, measured_at, source)
+                      measured_at=measured_at, source="人工")
         if stage != "待确认":
             confirmed = measured_at + timedelta(minutes=10) if stage != "不执行" else None
             cur.execute("UPDATE irrigation_advice SET status=%s,reviewer_id=%s,confirmed_at=%s WHERE moisture_reading_id=%s",
@@ -270,14 +227,6 @@ def add_demo_samples(cur, batch: date | None = None):
                 add("irrigation", facility_id=watering_station, started_at=confirmed + timedelta(minutes=5),
                     ended_at=confirmed + timedelta(minutes=35), method="分区滴灌", volume="1.20", source="再生水",
                     user_id=facility_user, advice_id=cur.fetchone()["id"])
-
-    device_provider = f"本地模拟·遥测·{suffix}" if batch else "本地模拟·遥测"
-    for metric, unit, value in (("air_temperature", "°C", 22.5), ("rainfall", "mm", 2),
-                                ("water_flow", "m³/h", 3.2), ("air_humidity", "%", 105)):
-        kind, normalized, status, note = telemetry(value, unit, metric)
-        journal("设备", device_provider, "telemetry-" + metric, kind,
-                {"指标": metric, "读数": normalized, "单位": unit, "设施编号": drip_code},
-                status, "模拟设备上报。" + note, subject=("facilities", watering_station))
 
     target = add("adoption_targets", object_type="绿地", green_site_id=site)
     public_user = actors["public_user"]
@@ -294,16 +243,11 @@ def add_demo_samples(cur, batch: date | None = None):
     add("fulfillments", agreement_id=agreement, period=1, fulfilled_at=now - timedelta(days=460),
         method="志愿服务", content="志愿小组完成第一期树池清理。", reviewer_id=actors["manager"])
 
-    feedback = add("feedback", user_id=public_user, name="社区居民", contact="站内联系", type="设施损坏",
-                   location="绿地南入口", green_site_id=site, description="入口座椅有松动，待受理与现场核实。", **coords)
-    journal("人工", "公众反馈", feedback, "公众反馈", {"类型": "设施损坏", "绿地": site_name},
-            "待核验", "待受理", subject=("feedback", feedback))
-    journal("城管平台", "本地模拟·城管", f"ticket-review-{sample_key}" if batch else "ticket-review-v1", "城管转办",
-            {"site_id": site, "green_site_code": site_code, "type": "环境卫生", "location": "北侧步道",
-             "description": "巡查发现落叶遮挡盲道。"}, "待核验", "模拟城管来件，核验后可转入公众反馈。")
+    add("feedback", user_id=public_user, name="社区居民", contact="站内联系", type="设施损坏",
+        location="绿地南入口", green_site_id=site, description="入口座椅有松动，待受理与现场核实。", **coords)
 
     add("audit_log", user_id=admin["id"], entity="green_sites", row_id=site, operation=IMPORT_ACTION,
-        changes=document({"code": site_code, "sample": sample_key}))
+        changes=json.dumps({"code": site_code, "sample": sample_key}))
     cur.execute("CALL refresh_notices()")
     return True
 

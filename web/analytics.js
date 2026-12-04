@@ -18,9 +18,8 @@ export function analysisSection({ home = false } = {}) {
     <form class="analysis-filters" data-analysis-filters>
       <p data-analysis-range></p>
       <label>辖区 <select name="district" aria-label="分析辖区"><option value="">全部辖区</option></select></label>
-      <label title="时段用于接入趋势与预警统计">时段 <select name="days" aria-label="分析时段">${dateRange.map(days =>
+      <label title="时段用于预警统计">时段 <select name="days" aria-label="分析时段">${dateRange.map(days =>
         `<option value="${days}" ${days === 30 ? "selected" : ""}>最近 ${days} 天</option>`).join("")}</select></label>
-      <label data-analysis-source hidden>接入来源 <select name="source" aria-label="接入来源"><option value="">全部来源</option></select></label>
     </form>
     <div data-analysis-content aria-live="polite"><p class="workbench-placeholder">正在读取专题统计…</p></div>
   </section>`;
@@ -40,42 +39,11 @@ function fillOptions(select, choices) {
 function overview(data) {
   const tile = (label, value, unit, id, category) => `<button type="button" class="analysis-metric" ${drill(id, category)} ${Number(value) ? "" : "disabled"}>
     <span>${label}</span><strong>${num(value)}<small>${unit}</small></strong></button>`;
-  const today = data.intake?.at(-1);
-  const totals = data.intake?.reduce((a, r) => ({ total: a.total+r.total, verified: a.verified+r.verified }), { total: 0, verified: 0 });
-  const ratio = totals?.total ? Math.round(1000*totals.verified/totals.total)/10 : null;
   return `<div class="analysis-overview" aria-label="运行指标">
-    ${today ? tile("今日采集", today.total, " 条", "intake", today.date) : ""}
     ${tile("时段内未结提醒", data.open_notices, " 条", "warnings", "open")}
     ${data.facilities ? tile("故障设施", data.facilities.find(row => row.label === "故障").value, " 处", "facilities", "故障") : ""}
     ${data.open_repairs === undefined ? "" : tile("未闭环维修", data.open_repairs, " 条", "repairs", "open")}
-    ${totals ? `<div class="analysis-metric" title="当前筛选范围内，已核验记录占全部接入记录的比例">
-      <span>已核验占比</span><strong>${ratio === null ? "—" : `${num(ratio)}<small>%</small>`}</strong></div>` : ""}
   </div>`;
-}
-
-function intakeTrend(rows) {
-  if (!rows.some(r => r.total)) return emptyPlot("当前时段与来源暂无接入记录");
-  const left = 43, width = 508, top = 12, height = 132;
-  const ceiling = Math.ceil(Math.max(...rows.map(r => r.total))/4)*4;
-  const x = i => left + i*width/(rows.length-1);
-  const y = value => top + height - height*value/ceiling;
-  const line = field => rows.map((row, i) => `${x(i)},${y(row[field])}`).join(" ");
-  const ticks = [...new Set([0, Math.round((rows.length-1)/3), Math.round((rows.length-1)*2/3), rows.length-1])];
-  const days = rows.filter(r => r.total).reverse();
-  return `<svg class="analysis-trend" viewBox="0 0 570 174" aria-hidden="true">
-      ${[0, 1, 2, 3, 4].map(i => {
-        const value = ceiling*i/4, position = y(value);
-        return `<line x1="${left}" x2="${left+width}" y1="${position}" y2="${position}" class="analysis-gridline"/>
-          <text x="${left-8}" y="${position+4}" text-anchor="end">${num(value)}</text>`;
-      }).join("")}
-      ${ticks.map(i => `<text x="${x(i)}" y="164" text-anchor="${i === rows.length-1 ? "end" : i === 0 ? "start" : "middle"}">${rows[i].date.slice(5)}</text>`).join("")}
-      <polyline points="${line("total")}" class="analysis-line-total"/>
-      <polyline points="${line("abnormal")}" class="analysis-line-abnormal"/>
-      ${rows.map((row, i) => row.total ? `<circle class="analysis-plot-point" data-plot-date="${row.date}" cx="${x(i)}" cy="${y(row.total)}" r="${rows.length > 30 ? 3 : 5}"><title>${row.date} · ${num(row.total)} 条接入，${num(row.abnormal)} 条异常</title></circle>` : "").join("")}
-    </svg>
-    <div class="analysis-trend-footer"><div class="analysis-legend"><span><i style="--series:#367553"></i>接入总量</span><span><i style="--series:#9c4945"></i>异常量</span></div>
-      <div class="analysis-day"><select data-intake-date aria-label="明细日期">${days.map(r => `<option value="${r.date}">${r.date} · ${num(r.total)} 条</option>`).join("")}</select>
-        ${btn("查看当日", "data-intake-detail")}</div></div>`;
 }
 
 function distributionChart(rows, colors, id, unit, ring = false) {
@@ -188,7 +156,6 @@ function renderMap(target, id, all, rows = all) {
 
 function visualizations(data, showMetrics) {
   return `${showMetrics ? overview(data) : ""}<div class="analysis-grid">
-    ${data.intake ? chartCard("多源数据接入趋势", "按采集日期 · 条", intakeTrend(data.intake), "analysis-wide") : ""}
     ${chartCard("预警类型分布", `${num(totalOf(data.warnings))} 条`, distributionChart(data.warnings, warningColors, "warnings", "条"))}
     ${chartCard("绿地资源排行", data.tree_rank ? "当前 · 前 10 处" : "当前 · 面积前 10 处 · m²", resourcesRank(data))}
     ${data.facilities ? chartCard("灌溉设施状态", `当前 · ${num(totalOf(data.facilities))} 处`, facilityBars(data.facilities)) : ""}
@@ -213,8 +180,6 @@ export async function loadAnalysis(section) {
     if (!current()) return;
     $("[data-analysis-range]", section).textContent = `${data.from} 至 ${data.through}`;
     fillOptions($("[name=district]", section), data.districts);
-    $("[data-analysis-source]", section).hidden = !data.sources;
-    fillOptions($("[name=source]", section), data.sources || []);
     body.innerHTML = visualizations(data, !section.hasAttribute("data-analysis-home"));
     for (const target of body.querySelectorAll("[data-location-map]")) {
       const map = target.dataset.locationMap;

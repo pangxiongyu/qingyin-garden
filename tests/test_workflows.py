@@ -1,13 +1,10 @@
 """Run with python -m tests.verify against a disposable MySQL instance."""
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
-import hmac
 from io import BytesIO
 import json
-import os
-from time import time
 from threading import Event, Thread
 import unittest
 from unittest.mock import patch
@@ -49,90 +46,33 @@ class WorkflowTests(unittest.TestCase):
             cur.execute(statement,args)
             return cur.fetchall()
 
-    def test_device_channels_keep_quality_and_reject_conflicting_replays(self):
-        token = "d"*48
-        configs = {"air-1":{"secret":token,"facility_code":"SS-001","metrics":["air_humidity"]},
-                   "water-2":{"secret":"w"*48,"facility_code":"SS-007","metrics":["water_flow"]}}
-        path = "/api/ingestion/devices"
-        stamp = datetime.now(timezone.utc).isoformat()
-        payload = {"device_id":"air-1","event_id":"air-reading-1","observed_at":stamp,
-                   "metric":"air_humidity","value":42,"unit":"%"}
-        headers = {"Authorization":"Bearer "+token}
-        with patch.dict(os.environ,{"GARDEN_DEVICE_CHANNELS":json.dumps(configs)}):
-            self.assertEqual(self.client.post(path,json=payload).status_code,401)
-            self.assertEqual(self.client.post(path,json={**payload,"metric":"water_flow"},headers=headers).status_code,403)
-            response = self.client.post(path,json=payload,headers=headers)
-            self.assertEqual(response.status_code,201,response.json)
-            reading = response.json
-            self.assertEqual(reading["quality"],"已核验")
-            repeated = self.client.post(path,json=payload,headers=headers)
-            self.assertEqual((repeated.status_code,repeated.json["id"]),(200,reading["id"]))
-            self.assertEqual(self.client.post(path,json={**payload,"value":43},headers=headers).status_code,409)
-            abnormal = self.client.post(path,json={**payload,"event_id":"air-reading-2","value":101},headers=headers)
-            self.assertEqual((abnormal.status_code,abnormal.json["quality"]),(201,"异常"))
-            flow = self.client.post(path,json={**payload,"device_id":"water-2","event_id":"meter-reading-1",
-                                    "metric":"water_flow","value":"4.2","unit":"m³/h"},
-                                    headers={"Authorization":"Bearer "+"w"*48})
-            self.assertEqual((flow.status_code,flow.json["quality"]),(201,"已核验"))
-        self.sign_in("manager")
-        self.assertEqual(self.client.get(f"/api/modules/ingestion_events/{reading['id']}").status_code,200)
-        self.assertEqual(self.client.get(f"/api/modules/ingestion_events/{flow.json['id']}").status_code,404)
-
-    def test_city_ticket_verifies_signature_and_links_feedback_after_review(self):
-        secret = "c"*48
-        config = json.dumps({"city-test":{"secret":secret,"green_sites":["GD-001"]},
-                             "other-city":{"secret":"z"*48,"green_sites":["GD-001"]}})
-        path = "/api/ingestion/city/city-test"
-        payload = {"event_id":"city-case-1","green_site_code":"GD-001","type":"设施损坏",
-                   "location":"公园东侧","description":"发现试验线路标志松动。",
-                   "observed_at":datetime.now(timezone.utc).isoformat()}
-        raw = json.dumps(payload).encode()
-
-        def signed(method, url, body=b"", offset=0, key=secret):
-            stamp = str(int(time())+offset)
-            signature = hmac.digest(key.encode(),f"{stamp}\n{method}\n{url}\n".encode()+body,"sha256").hex()
-            return {"X-Garden-Timestamp":stamp,"X-Garden-Signature":signature}
-
-        with patch.dict(os.environ,{"GARDEN_CITY_CHANNELS":config}):
-            self.assertEqual(self.client.post(path,data=raw,content_type="application/json").status_code,401)
-            expired = self.client.post(path,data=raw,content_type="application/json",headers=signed("POST",path,raw,-360))
-            self.assertEqual(expired.status_code,401)
-            new = self.client.post(path,data=raw,content_type="application/json",headers=signed("POST",path,raw))
-            self.assertEqual((new.status_code,new.json["quality"]),(201,"待核验"))
-            retry = self.client.post(path,data=raw,content_type="application/json",headers=signed("POST",path,raw))
-            self.assertEqual((retry.status_code,retry.json["id"]),(200,new.json["id"]))
-            self.sign_in("manager")
-            event_id = new.json["id"]
-            review = self.action("ingestion_events",event_id,"quality_review",{"status":"已核验","note":"绿地与来件相符。"})
-            feedback_id = self.sql("SELECT subject_id FROM ingestion_events WHERE id=%s",(review["id"],))[0]["subject_id"]
-            self.action("feedback",feedback_id,"receive",{"note":"转给园林运维核查。"})
-            self.action("feedback",feedback_id,"resolve",{"reply":"已在现场固定标志。"})
-            check = path+"/city-case-1"
-            read = self.client.get(check,headers=signed("GET",check))
-            self.assertEqual(read.json["feedback"],{"status":"已办结","reply":"已在现场固定标志。"})
-            other = "/api/ingestion/city/other-city/city-case-1"
-            self.assertEqual(self.client.get(other,headers=signed("GET",other,key="z"*48)).status_code,404)
-            self.sign_in("public")
-            self.assertEqual(self.client.get(f"/api/modules/feedback/{feedback_id}").status_code,404)
-
-    def test_ai_results_coexist_with_manual_records_and_need_review(self):
+    def test_manual_monitoring_keeps_photos_and_review(self):
         self.sign_in("pest")
-        upload = self.client.post("/api/photos",data={"photo":(BytesIO(b"\x89PNG\r\n\x1a\n example"),"example.png")})
-        record = self.add("monitoring",{"green_site_id":1,"plant_id":1,"pest_id":1,"area":"17",
-                                       "severity":"轻","monitored_at":at(),"image":upload.json["path"]})
-        summary = {"类别":"叶片异常","可见现象":"有轻微色差","模型自报置信度":0.6,"模型":"deepseek-flash"}
-        with patch("integrations.identify_photo",return_value=summary) as model:
-            ai = self.action("monitoring",record,"identify")["id"]
-            self.assertEqual(self.action("monitoring",record,"identify")["id"],ai)
-            model.assert_called_once()
-        results = self.sql("""SELECT source,status FROM ingestion_events
-                             WHERE subject_type='monitoring' AND subject_id=%s""",(record,))
-        self.assertEqual({(r["source"],r["status"]) for r in results},{("人工","待核验"),("AI识别","待核验")})
-        self.action("ingestion_events",ai,"quality_review",{"status":"已核验","note":"已检查照片，仅记录现象。"})
-        self.assertEqual(self.sql("SELECT status FROM monitoring WHERE id=%s",(record,))[0]["status"],"待审核")
-        self.action("monitoring",record,"review",{"decision":"通过"})
-        self.assertEqual(self.sql("SELECT status FROM ingestion_events WHERE subject_id=%s AND source='人工' AND subject_type='monitoring'",
-                                  (record,))[0]["status"],"已核验")
+        upload = self.client.post("/api/photos", data={"photo": (BytesIO(b"\x89PNG\r\n\x1a\n example"), "example.png")})
+        self.assertEqual(upload.status_code, 200)
+        photo = upload.json["path"]
+        record = self.add("monitoring", {"green_site_id": 1, "plant_id": 1, "pest_id": 1, "area": "17",
+                                         "severity": "轻", "monitored_at": at(), "image": photo})
+        detail = self.client.get(f"/api/modules/monitoring/{record}").json
+        self.assertEqual({action["id"] for action in detail["actions"]}, {"review"})
+        with self.client.get(photo) as response:
+            self.assertEqual(response.status_code, 200)
+        self.action("monitoring", record, "review", {"decision": "通过"})
+        self.assertEqual(self.sql("SELECT status FROM monitoring WHERE id=%s", (record,))[0]["status"], "已审核")
+
+    def test_retired_data_ingestion_is_unavailable(self):
+        self.sign_in("admin")
+        modules = self.client.get("/api/bootstrap").json["modules"]
+        self.assertNotIn("ingestion_events", {module["id"] for module in modules})
+        self.assertEqual(self.client.get("/api/modules/ingestion_events").status_code, 404)
+        for path in ("/api/sensors/moisture", "/api/ingestion/devices", "/api/ingestion/city/local"):
+            with self.subTest(path=path):
+                self.assertIn(self.client.post(path, json={}).status_code, (404, 405))
+        self.assertEqual(self.client.get("/api/ingestion/city/local/event").status_code, 404)
+        self.assertEqual(self.client.get("/api/analysis/intake/records").status_code, 404)
+        self.assertFalse(self.sql("SHOW TABLES LIKE 'ingestion_events'"))
+        details = self.client.get("/api/modules/facilities/1").json
+        self.assertNotIn("sync_weather", {action["id"] for action in details["actions"]})
 
     def test_public_permissions_and_lock(self):
         self.assertEqual(self.client.get("/api/dashboard").status_code,401)
@@ -147,6 +87,35 @@ class WorkflowTests(unittest.TestCase):
         for _ in range(5):
             self.assertEqual(self.login("resource2","错误的密码").status_code,401)
         self.assertEqual(self.login("resource2").status_code,429)
+
+    def test_green_site_boundary_entry_and_approval(self):
+        self.sign_in("resource")
+        site_data = {"code":"GD-BOUNDARY","name":"绿地边界校验","type":"公园绿地","area":"60","district":"云台区",
+                     "grade":"一级","longitude":"116.235","latitude":"39.858","built_year":2026,"organization_id":4}
+        site = self.add("green_sites",site_data)
+        self.assertIsNone(self.sql("SELECT boundary FROM green_sites WHERE id=%s",(site,))[0]["boundary"])
+        points = [[116.235,39.858],[116.238,39.860],[116.235,39.860]]
+        polygon = {"type":"Polygon","coordinates":[points]}
+        malformed = {"type":"Polygon","coordinates":[[[116.235,139.858],*points[1:]]]}
+        self.add("green_sites",{**site_data,"code":"GD-BOUNDARY-INVALID","boundary":malformed},status=400)
+        proposal = {key:value for key,value in site_data.items() if key!="code"}
+        bad = self.action("green_sites",site,"propose",{**proposal,"boundary":malformed},status=400)
+        self.assertIn("第 1 个点",bad["error"])
+        flat = {"type":"Polygon","coordinates":[[[116.235,39.858],[116.236,39.858],[116.237,39.858]]]}
+        self.action("green_sites",site,"propose",{**proposal,"boundary":flat},status=400)
+        site_with_boundary = self.add("green_sites",{**site_data,"code":"GD-BOUNDARY-CLOSED","boundary":polygon})
+        closed = {"type":"Polygon","coordinates":[[*points,points[0]]]}
+        self.assertEqual(json.loads(self.sql("SELECT boundary FROM green_sites WHERE id=%s",
+                                             (site_with_boundary,))[0]["boundary"]),closed)
+        change = self.action("green_sites",site,"propose",{**proposal,"boundary":polygon})["id"]
+        self.sign_in("manager")
+        self.action("site_changes",change,"review",{"decision":"通过"})
+        self.assertEqual(json.loads(self.sql("SELECT boundary FROM green_sites WHERE id=%s",(site,))[0]["boundary"]),closed)
+        self.sign_in("resource")
+        grade_change = self.action("green_sites",site,"propose",{**proposal,"grade":"二级"})["id"]
+        self.sign_in("manager")
+        self.action("site_changes",grade_change,"review",{"decision":"通过"})
+        self.assertEqual(json.loads(self.sql("SELECT boundary FROM green_sites WHERE id=%s",(site,))[0]["boundary"]),closed)
 
     def test_resource_reviews_and_constraints(self):
         self.sign_in("resource")
@@ -335,11 +304,10 @@ class WorkflowTests(unittest.TestCase):
             name=next(iter(r.values()))
             self.assertGreaterEqual(self.sql(f"SELECT COUNT(*) AS n FROM {name}")[0]["n"],10,name)
 
-    def test_course_samples_cover_actionable_states_and_provenance(self):
+    def test_course_samples_cover_actionable_states(self):
         with transaction() as con, con.cursor() as cur:
             self.assertFalse(add_demo_samples(cur))
-        site = self.sql("SELECT id,organization_id FROM green_sites WHERE code=%s", (SITE_CODE,))[0]
-        site_id = site["id"]
+        site_id = self.sql("SELECT id FROM green_sites WHERE code=%s", (SITE_CODE,))[0]["id"]
         change = self.sql("SELECT id FROM site_changes WHERE green_site_id=%s", (site_id,))[0]["id"]
         restoration = self.sql("""SELECT r.id FROM restorations r JOIN ancient_trees t ON t.id=r.ancient_tree_id
                                   WHERE t.green_site_id=%s""", (site_id,))[0]["id"]
@@ -365,13 +333,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(any(r["status"] == "待确认" and r["volume"] == 0 for r in advice))
         self.assertTrue(any(r["status"] == "已执行" and r["actual"] > 0 for r in advice))
 
-        sources = self.sql("SELECT DISTINCT source,status FROM ingestion_events WHERE organization_id=%s",
-                           (site["organization_id"],))
-        self.assertEqual({r["source"] for r in sources}, {"人工", "设备", "气象接入", "城管平台", "AI识别"})
-        self.assertIn({"source": "设备", "status": "异常"}, sources)
-        pending = self.sql("SELECT id FROM ingestion_events WHERE provider='本地模拟·城管'")[0]["id"]
-        self.sign_in("manager")
-        self.assertEqual(self.client.get(f"/api/modules/ingestion_events/{pending}/actions/quality_review").status_code, 200)
+        readings = self.sql("""SELECT DISTINCT m.source FROM moisture_readings m
+                               JOIN facilities f ON f.id=m.facility_id WHERE f.green_site_id=%s""", (site_id,))
+        self.assertEqual(readings, [{"source": "人工"}])
 
     def test_legacy_course_sample_labels_are_renamed_in_place(self):
         with connect() as connection, connection.cursor() as cur:
@@ -383,29 +347,16 @@ class WorkflowTests(unittest.TestCase):
             cur.execute("UPDATE audit_log SET operation='导入课程样例' WHERE entity='green_sites' AND row_id=%s AND operation=%s",
                         (site, IMPORT_ACTION))
             cur.execute("UPDATE facilities SET code='SS-DEMO-001' WHERE id=%s", (facility,))
-            cur.execute("""UPDATE ingestion_events SET provider='课程演示·城管',
-                               payload=JSON_SET(payload,'$.green_site_code','GD-DEMO-001')
-                           WHERE provider='本地模拟·城管' AND external_id='ticket-review-v1'""")
             cur.execute("""UPDATE feedback SET description='【演示】保留用户修改的描述'
                            WHERE green_site_id=%s AND name='社区居民'""", (site,))
-            cur.execute("""UPDATE ingestion_events e JOIN feedback f ON f.id=e.subject_id
-                           SET e.payload=JSON_SET(e.payload,'$."绿地"','【演示】清溪教学绿地')
-                           WHERE e.subject_type='feedback' AND e.source='人工' AND f.green_site_id=%s""", (site,))
             self.assertFalse(add_demo_samples(cur))
             self.assertFalse(add_demo_samples(cur))
             cur.execute("SELECT code,name FROM green_sites WHERE id=%s", (site,))
             self.assertEqual(cur.fetchone(), {"code": SITE_CODE, "name": SITE_NAME})
             cur.execute("SELECT code FROM facilities WHERE id=%s AND green_site_id=%s", (facility, site))
             self.assertEqual(cur.fetchone(), {"code": DRIP_CODE})
-            cur.execute("""SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.green_site_code')) AS code FROM ingestion_events
-                           WHERE provider='本地模拟·城管' AND external_id='ticket-review-v1'""")
-            self.assertEqual(cur.fetchone(), {"code": SITE_CODE})
             cur.execute("SELECT description FROM feedback WHERE green_site_id=%s AND name='社区居民'", (site,))
             self.assertEqual(cur.fetchone(), {"description": "保留用户修改的描述"})
-            cur.execute("""SELECT JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$."绿地"')) AS name
-                           FROM ingestion_events e JOIN feedback f ON f.id=e.subject_id
-                           WHERE e.subject_type='feedback' AND e.source='人工' AND f.green_site_id=%s""", (site,))
-            self.assertEqual(cur.fetchone(), {"name": SITE_NAME})
             connection.rollback()
 
     def test_demo_repair_preserves_existing_records_and_can_be_repeated(self):
@@ -490,16 +441,14 @@ class WorkflowTests(unittest.TestCase):
     def test_visual_analysis_drills_into_the_same_scoped_records(self):
         self.assertEqual(self.client.get("/api/analysis").status_code, 401)
         self.sign_in("admin")
-        params = {"days": 30, "district": "云台区", "source": "人工"}
+        params = {"days": 30, "district": "云台区"}
         response = self.client.get("/api/analysis", query_string=params)
         self.assertEqual(response.status_code, 200, response.json)
         data = response.json
-        self.assertEqual(len(data["intake"]), 30)
         self.assertTrue(all(data[key] for key in ("warnings", "areas", "tree_rank", "health", "health_districts",
                                                  "facilities", "resource_map", "heat_map")))
         self.assertEqual({row["district"] for row in data["health_districts"]}, {"云台区"})
-        day = next(row for row in reversed(data["intake"]) if row["total"])
-        cases = [("intake", day["date"], day["total"]), ("warnings", "open", data["open_notices"]),
+        cases = [("warnings", "open", data["open_notices"]),
                  ("repairs", "open", data["open_repairs"])]
         cases.extend((key, data[key][0][field], data[key][0]["value"]) for key, field in (
             ("warnings", "label"), ("areas", "id"), ("tree_rank", "id"), ("health", "label"),
@@ -509,8 +458,6 @@ class WorkflowTests(unittest.TestCase):
                 drill = self.client.get(f"/api/analysis/{key}/records", query_string={**params, "category": category})
                 self.assertEqual(drill.status_code, 200, drill.json)
                 self.assertEqual(drill.json["value"], value)
-                if key == "intake":
-                    self.assertEqual({row["source"] for row in drill.json["rows"]}, {"人工"})
         self.assertEqual(self.client.get("/api/analysis?days=8").status_code, 400)
 
         self.sign_in("resource")
@@ -519,7 +466,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/analysis", query_string={**params, "district":"鹭溪区"}).json["areas"], [])
         self.sign_in("public")
         public = self.client.get("/api/analysis").json
-        self.assertFalse({"intake", "health", "tree_rank", "facilities", "open_repairs"} & public.keys())
+        self.assertFalse({"health", "tree_rank", "facilities", "open_repairs"} & public.keys())
         self.assertEqual(self.client.get("/api/analysis/facilities/records?category=正常").status_code, 403)
 
     def test_notice_reads_are_idempotent_and_account_specific(self):
@@ -709,37 +656,6 @@ class WorkflowTests(unittest.TestCase):
             cur.execute("""SELECT STATUS FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()
                            AND EVENT_NAME='scheduled_notice_refresh'""")
             self.assertEqual(cur.fetchone(),{"STATUS":"ENABLED"})
-
-    def test_authenticated_sensor_and_weather_model_store_distinct_sources(self):
-        key="integration-local-device-token-001"
-        payload={"facility_code":"SS-001","moisture":"18.25",
-                 "measured_at":(datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat()}
-        with patch.dict(os.environ, {"GARDEN_SENSOR_TOKENS":'{"SS-001":"'+key+'"}'}), \
-             patch("db.weather.forecast",return_value=Decimal("1.2")) as provider:
-            path="/api/sensors/moisture"
-            self.assertEqual(self.client.post(path,json=payload).status_code,401)
-            headers={"Authorization":"Bearer "+key}
-            self.assertEqual(self.client.post(path,json={**payload,"facility_code":"SS-002"},headers=headers).status_code,401)
-            first=self.client.post(path,json=payload,headers=headers)
-            retry=self.client.post(path,json=payload,headers=headers)
-            self.assertEqual((first.status_code,retry.status_code),(201,200))
-            self.assertEqual(first.json["id"],retry.json["id"])
-            self.assertEqual(provider.call_count,1)
-        reading=first.json["id"]
-        self.assertEqual(self.sql("SELECT source FROM moisture_readings WHERE id=%s",(reading,))[0]["source"],"设备")
-        self.assertTrue(self.sql("SELECT id FROM irrigation_advice WHERE moisture_reading_id=%s",(reading,)))
-        self.sign_in("facility")
-        measured_at = self.sql("SELECT measured_at FROM moisture_readings WHERE id=%s",(reading,))[0]["measured_at"]
-        with patch("db.weather.forecast",return_value=(Decimal("12"),Decimal("3.1"),measured_at)):
-            self.assertEqual(self.action("facilities",1,"sync_weather")["id"],reading)
-        self.assertEqual(self.sql("SELECT source FROM moisture_readings WHERE id=%s",(reading,))[0]["source"],"设备")
-        self.assertEqual(self.sql("""SELECT provider FROM ingestion_events WHERE source='气象接入'
-                                      AND subject_type='facilities' AND subject_id=1 AND observed_at=%s""",
-                                  (measured_at,)),[{"provider":"Open-Meteo"}])
-        stamp=datetime.now().replace(minute=0,second=0,microsecond=0)-timedelta(hours=2)
-        with patch("db.weather.forecast",return_value=(Decimal("12"),Decimal("3.1"),stamp)):
-            sampled=self.action("facilities",2,"sync_weather")["id"]
-        self.assertEqual(self.sql("SELECT source FROM moisture_readings WHERE id=%s",(sampled,))[0]["source"],"气象接入")
 
     def test_legacy_hash_is_upgraded_only_after_valid_login(self):
         salt=b"test-legacy-salt!"

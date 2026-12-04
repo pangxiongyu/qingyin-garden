@@ -71,6 +71,44 @@
 #record-form :is(textarea,input[type=file]) { max-width: 100%; }
 #record-form .wide { grid-column: 1/-1; }
 #record-form input[type=checkbox] { justify-self: start; min-height: auto; width: 1.2rem; height: 1.2rem; }
+.boundary-editor {
+  min-width: 0;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: .9rem;
+}
+.boundary-editor summary {
+  padding: .55rem .65rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+.boundary-editor summary small,
+.boundary-content p:not(.form-error),
+.boundary-columns { color: var(--quiet); font-size: .83em; font-weight: 400; }
+.boundary-editor summary small { margin-inline-start: .35rem; }
+.boundary-content { padding: 0 .65rem .65rem; }
+.boundary-content p { margin: .35rem 0 .5rem; }
+.boundary-content p:empty { margin: 0; }
+.boundary-rows { display: grid; gap: .38rem; margin: .25rem 0 .55rem; }
+.boundary-row {
+  display: grid;
+  grid-template-columns: 1.15rem repeat(2,minmax(0,1fr)) 3.25em;
+  align-items: center;
+  gap: .35rem;
+}
+.boundary-row input {
+  min-width: 0;
+  min-height: 38px;
+  padding: .3rem .4rem;
+  color: var(--ink);
+  background: var(--white);
+  border: 1px solid #dbd6cb;
+  border-radius: 8px;
+}
+.boundary-row input[aria-invalid="true"] { border-color: #a25349; }
+.boundary-row .btn { padding-inline: .25rem; white-space: nowrap; }
+.boundary-content > [data-boundary-clear] { margin-top: .4rem; }
 .record-detail dd { overflow-wrap: anywhere; white-space: pre-wrap; }
 @container workspace-main (min-width: 825px) {
   .garden-chart-grid:has(> :nth-child(4)) { grid-template-columns: repeat(3,minmax(0,1fr)); }

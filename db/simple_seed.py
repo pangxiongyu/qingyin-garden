@@ -157,7 +157,7 @@ def seed():
         add("facilities","green_site_id code type coverage launched_date",
             (1,"SS-S-01","喷灌",400,today-timedelta(days=60)),(2,"SS-S-02","滴灌",200,today-timedelta(days=60)))
         add("moisture_readings","facility_id moisture forecast_rain measured_at source",
-            (1,26,0,now-timedelta(days=2),"人工"),(1,24,0,now-timedelta(hours=1),"设备"))
+            (1,26,0,now-timedelta(days=2),"人工"),(1,24,0,now-timedelta(hours=1),"人工"))
         cur.execute("UPDATE irrigation_advice SET status='已确认',reviewer_id=%s,confirmed_at=%s WHERE moisture_reading_id=1",
                     (facility,yesterday-timedelta(hours=2)))
         add("irrigation","facility_id started_at ended_at method volume source user_id advice_id",

@@ -1,7 +1,7 @@
 """Scoped datasets and drill-downs for operational visualizations."""
-from datetime import date, timedelta
+from datetime import timedelta
 
-from catalog import HEALTH, MODULES, NOTICE_ORIGINS, SOURCES
+from catalog import HEALTH, MODULES, NOTICE_ORIGINS
 from repository import Problem, first, member, module, query, rendered, scalar, source
 from workbench import date_interval
 
@@ -28,15 +28,9 @@ def in_period(key, district, field, interval):
     return select+f" AND t.{field}>=%s AND t.{field}<%s", [*params, *interval]
 
 
-def capture_filter(select, params, channel):
-    if channel:
-        return select+" AND t.source=%s", [*params, channel]
-    return select, params
-
-
-def validate_filters(days, district, channel):
-    if len(district) > 40 or (channel and channel not in SOURCES):
-        raise Problem("请选择有效的辖区和数据来源。")
+def validate_filters(days, district):
+    if len(district) > 40:
+        raise Problem("请选择有效的辖区。")
     return date_interval(days)
 
 
@@ -59,8 +53,8 @@ def distribution(select, params, field, options):
     return [{"label": label, "value": values.get(label, 0)} for label in options]
 
 
-def analysis(days, district, channel):
-    interval = validate_filters(days, district, channel)
+def analysis(days, district):
+    interval = validate_filters(days, district)
     start, end = interval
     sites, site_args = scoped("green_sites", district)
     all_sites, all_args = scoped("green_sites", "")
@@ -71,17 +65,6 @@ def analysis(days, district, channel):
         "resource_map": query(f"""SELECT MIN(t.id) AS id,MIN(t.name) AS name,t.longitude,t.latitude,COUNT(*) AS value
                               {sites} GROUP BY t.longitude,t.latitude ORDER BY t.longitude,t.latitude""", site_args),
     }
-
-    if member(MODULES["ingestion_events"].roles):
-        select, params = capture_filter(*in_period("ingestion_events", district, "observed_at", interval), channel)
-        daily = {r["day"]: r for r in query(f"""SELECT DATE(t.observed_at) AS day,COUNT(*) AS total,
-                   SUM(t.status='异常') AS abnormal,SUM(t.status='已核验') AS verified
-                   {select} GROUP BY DATE(t.observed_at)""", params)}
-        output["sources"] = SOURCES
-        output["intake"] = [
-            {"date": day.isoformat(), **{field: int(daily.get(day, {}).get(field, 0)) for field in ("total", "abnormal", "verified")}}
-            for day in (start.date()+timedelta(days=i) for i in range(days))
-        ]
 
     notices, notice_args = in_period("notices", district, "created_at", interval)
     output["warnings"] = distribution(notices, notice_args, "t.kind", NOTICE_ORIGINS)
@@ -111,22 +94,13 @@ def analysis(days, district, channel):
     return output
 
 
-def analysis_records(chart, category, days, district, channel, page):
-    interval = validate_filters(days, district, channel)
+def analysis_records(chart, category, days, district, page):
+    interval = validate_filters(days, district)
     order = "t.id DESC"
     measure = "COUNT(*)"
     unit = "条"
 
-    if chart == "intake":
-        try:
-            day = date.fromisoformat(category)
-        except ValueError:
-            raise Problem("采集日期无效。") from None
-        if not interval[0].date() <= day < interval[1].date():
-            raise Problem("采集日期不在筛选范围内。")
-        key, title, order = "ingestion_events", f"接入记录 · {day}", "t.observed_at DESC,t.id DESC"
-        select, params = capture_filter(*in_period(key, district, "observed_at", (day, day+timedelta(days=1))), channel)
-    elif chart == "warnings" and category in (*NOTICE_ORIGINS, "open"):
+    if chart == "warnings" and category in (*NOTICE_ORIGINS, "open"):
         key = "notices"
         select, params = in_period(key, district, "created_at", interval)
         title = "未结提醒" if category == "open" else category

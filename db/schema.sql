@@ -223,21 +223,3 @@ CREATE TABLE IF NOT EXISTS photos (
  content MEDIUMBLOB NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(user_id) REFERENCES users(id)
 );
-CREATE TABLE IF NOT EXISTS ingestion_events (
- id INT AUTO_INCREMENT PRIMARY KEY,
- source ENUM('人工','设备','气象接入','城管平台','AI识别') NOT NULL,
- provider VARCHAR(48) COLLATE utf8mb4_bin NOT NULL,
- external_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
- kind VARCHAR(40) NOT NULL, organization_id INT NULL,
- observed_at DATETIME NOT NULL, received_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
- status ENUM('待核验','异常','已核验') NOT NULL, quality_note VARCHAR(240) NOT NULL,
- payload JSON NOT NULL, fingerprint CHAR(64) NULL,
- subject_type ENUM('moisture_readings','monitoring','feedback','facilities') NULL,
- subject_id INT NULL, reviewer_id INT NULL, reviewed_at DATETIME NULL,
- UNIQUE(source,provider,external_id),
- FOREIGN KEY(organization_id) REFERENCES organizations(id),
- FOREIGN KEY(reviewer_id) REFERENCES users(id),
- CHECK((subject_type IS NULL)=(subject_id IS NULL)),
- INDEX ix_ingestion_org_status(organization_id,status,received_at,id),
- INDEX ix_ingestion_subject(subject_type,subject_id,source)
-);

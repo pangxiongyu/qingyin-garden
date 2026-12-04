@@ -133,7 +133,7 @@ def seed():
         add("inspections","facility_id inspected_at inspector_id problem handling cost completed_at",[
             (i,now-timedelta(days=5),5,"末端压力不足","转维修",None if i%3==0 else 140,
              None if i%3==0 else now-timedelta(days=3)) for i in ids])
-        add("moisture_readings","facility_id moisture forecast_rain measured_at source",[(i,18+i*2, i%6, now-timedelta(hours=4),"设备") for i in ids])
+        add("moisture_readings","facility_id moisture forecast_rain measured_at source",[(i,18+i*2, i%6, now-timedelta(hours=4),"人工") for i in ids])
         add("adoption_targets","id object_type green_site_id ancient_tree_id facility_id",
             [(i,"绿地",i,None,None) for i in ids]+[(i+12,"古树名木",None,i,None) for i in ids]+[(i+24,"设施",None,None,i) for i in ids])
         add("applications","id user_id applicant_type applicant_name contact adoption_target_id years amount applied_at status reviewer_id",[

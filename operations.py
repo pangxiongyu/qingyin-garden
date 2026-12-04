@@ -6,9 +6,7 @@ import json
 from flask import g
 from catalog import E, F, R, HEALTH, PROJECTS, RESOURCE, editable_fields
 from db.core import hash_password
-from db.weather import models_for_facility
-from integrations import identify_monitoring, review_event, store_manual, sync_manual_review
-from repository import Problem, audit, db, execute, first, insert, label, member, module, raw_record, update, values_for
+from repository import Problem, audit, execute, first, insert, label, member, module, raw_record, update, values_for
 
 NOW = lambda: datetime.now().replace(microsecond=0)
 REASON = F("note","处理说明","textarea")
@@ -37,15 +35,13 @@ ACTIONS = {
         ("inspect","登记验收",MANAGEMENT,"已完工",(E("decision","验收结论","通过 返工"),REASON,F("due_at","返工完成期限","datetime-local",optional=True))),
         ("void","作废工单",MANAGEMENT,"待派单 已派单",(REASON,))],
     "monitoring": [
-        ("identify","用 DeepSeek 识别照片","admin pest",None,()),
         ("review","审核监测","admin pest","待审核",(REVIEW,))],
     "treatment_plans": [
         ("review","审核防治方案",MANAGEMENT,"待审核",(REVIEW,REASON))],
     "treatments": [
         ("evaluate","复核防治效果","admin pest",None,(E("effect","效果评价","有效 部分有效 无效"),))],
     "facilities": [
-        ("facility_state","调整运行状态","admin facility",None,(E("status","运行状态","正常 停用"),)),
-        ("sync_weather","同步气象墒情","admin facility","正常 故障",())],
+        ("facility_state","调整运行状态","admin facility",None,(E("status","运行状态","正常 停用"),))],
     "inspections": [
         ("repair","完成维修","admin facility",None,(F("cost","维修费用","number"),))],
     "irrigation_advice": [
@@ -54,9 +50,6 @@ ACTIONS = {
         ("review","审核申请",MANAGEMENT,"待审核",(REVIEW,REASON))],
     "agreements": [
         ("publish","发布认养公示",MANAGEMENT,"未公示",())],
-    "ingestion_events": [
-        ("quality_review","核验接入记录","admin manager pest","待核验",
-         (E("status","核验结论","已核验 异常"),REASON))],
     "feedback": [
         ("receive","受理并派发",MANAGEMENT,"待受理",(REASON,)),
         ("handle","登记处理",MANAGEMENT,"处理中",(REASON,)),
@@ -83,15 +76,54 @@ def actions_for(key,row):
             (item[0]!="review" or key not in ("site_changes","restorations") or row["actor_id"]!=g.user["id"]) and
             (item[0]!="evaluate" or not row["reviewed_at"]) and
             (item[0]!="repair" or (row["handling"]=="转维修" and not row["completed_at"])) and
-            (item[0]!="identify" or bool(row["image"])) and
-            (item[0]!="quality_review" or
-             (row["source"]=="AI识别" and member("admin pest")) or
-             (row["source"]=="城管平台" and member(MANAGEMENT))) and
             (key!="users" or row["id"]!=g.user["id"])]
 
 def require(condition,message):
     if not condition:
         raise Problem(message,409)
+
+def normalize_boundary(value, previous=None):
+    if value is None:
+        return None
+    boundary = json.loads(value)
+    if previous is not None and boundary == json.loads(previous):
+        return previous
+    geometry = boundary.get("geometry") if isinstance(boundary,dict) and boundary.get("type")=="Feature" else boundary
+    if not isinstance(geometry,dict) or geometry.get("type") not in ("Polygon","MultiPolygon"):
+        raise Problem("请沿绿地边缘填写边界点。")
+    coordinates = geometry.get("coordinates")
+    polygons = [coordinates] if geometry["type"]=="Polygon" else coordinates
+    if not isinstance(polygons,list) or not polygons:
+        raise Problem("绿地边界至少需要 3 个不同的点。")
+    for polygon in polygons:
+        if not isinstance(polygon,list) or not polygon:
+            raise Problem("绿地边界至少需要 3 个不同的点。")
+        for ring in polygon:
+            close_boundary_ring(ring)
+    return json.dumps(boundary,ensure_ascii=False)
+
+def close_boundary_ring(ring):
+    if not isinstance(ring,list):
+        raise Problem("请沿绿地边缘填写边界点。")
+    points = []
+    for index, point in enumerate(ring,1):
+        if not isinstance(point,list) or len(point) not in (2,3) or any(type(n) not in (int,float) for n in point):
+            raise Problem(f"边界第 {index} 个点须填写有效的经度和纬度。")
+        longitude, latitude = point[:2]
+        if not (-180<=longitude<=180 and -90<=latitude<=90):
+            raise Problem(f"边界第 {index} 个点的经度须在 −180 到 180 之间，纬度须在 −90 到 90 之间。")
+        points.append((Decimal(str(longitude)),Decimal(str(latitude))))
+    if len(points)>1 and points[0]==points[-1]:
+        points.pop()
+        ring.pop()
+    if len(set(points))<3:
+        raise Problem("绿地边界至少需要 3 个不同的点。")
+    if len(set(points))!=len(points):
+        raise Problem("绿地边界有重复的点，请删除重复项。")
+    closed = [*points,points[0]]
+    if not sum(x1*y2-y1*x2 for (x1,y1),(x2,y2) in zip(closed,closed[1:])):
+        raise Problem("这些边界点无法围成区域，请检查点的位置和填写顺序。")
+    ring.append(ring[0])
 
 def site_team(site_id,team_id):
     site = raw_record("green_sites",site_id,lock=True)
@@ -129,6 +161,8 @@ def create_record(key,payload):
     values = values_for(editable_fields(key),payload)
     actor = g.user["id"]
     match key:
+        case "green_sites":
+            values["boundary"] = normalize_boundary(values["boundary"])
         case "users":
             validate_account(values)
             password = values.pop("password")
@@ -219,7 +253,6 @@ def create_record(key,payload):
             require(agreement["signed_at"]<=values["fulfilled_at"]<=NOW(),"履约时间须在签约后且不晚于当前时间。")
             values["reviewer_id"] = actor
     row_id = insert(key,values)
-    store_manual(key,row_id,values)
     audit(key,row_id,"新增",values)
     return row_id
 
@@ -236,21 +269,6 @@ def edit_record(key,row_id,payload):
     audit(key,row_id,"编辑",values)
 
 def perform(key,row_id,action_id,payload):
-    if key=="monitoring" and action_id=="identify":
-        row = raw_record(key,row_id)
-        if not any(a[0]==action_id for a in actions_for(key,row)):
-            raise Problem("当前账号或记录不允许执行照片识别。",403)
-        event_id = identify_monitoring(row_id)
-        return {"id":event_id,"message":"识别结果已入库，等待核验。",
-                "open_record":{"module":"ingestion_events","id":event_id}}
-    if key=="facilities" and action_id=="sync_weather":
-        row = raw_record(key,row_id)
-        if not any(a[0]==action_id for a in actions_for(key,row)):
-            raise Problem("当前账号或设施状态不允许气象同步。",403)
-        reading_id, created = models_for_facility(row_id,connection=db())
-        if created:
-            audit("moisture_readings",reading_id,"同步气象墒情",{"facility_id":row_id})
-        return {"id":reading_id,"message":"已采集气象墒情并生成建议" if created else "本时段墒情已采集"}
     row = raw_record(key,row_id,lock=True)
     action = next((a for a in actions_for(key,row) if a[0]==action_id),None)
     if not action:
@@ -267,6 +285,10 @@ def perform(key,row_id,action_id,payload):
         case "green_sites","propose":
             # Existing dependent teams remain associated with the recorded maintenance organization.
             require(values["organization_id"]==row["organization_id"],"变更申请保留当前养护单位。")
+            if "boundary" in payload:
+                values["boundary"] = normalize_boundary(values["boundary"],row["boundary"])
+            else:
+                values.pop("boundary")
             request_id = insert("site_changes",{"green_site_id":row_id,"actor_id":actor,
                 "proposed":json.dumps(values,ensure_ascii=False,default=str)})
             audit("site_changes",request_id,"提交变更",values)
@@ -318,9 +340,7 @@ def perform(key,row_id,action_id,payload):
         case "work_orders","void":
             change = {"status":"已作废","result":values["note"]}
         case "monitoring","review":
-            passed = values["decision"]=="通过"
-            change = {"status":"已审核" if passed else "驳回"}
-            sync_manual_review(key,row_id,"已核验" if passed else "异常","来自植保监测人工审核。")
+            change = {"status":"已审核" if values["decision"]=="通过" else "驳回"}
         case "treatment_plans","review":
             change = {"status":"已批准" if values["decision"]=="通过" else "驳回",
                       "review_note":values["note"],"reviewer_id":actor,"reviewed_at":now}
@@ -340,8 +360,6 @@ def perform(key,row_id,action_id,payload):
             change = {"status":values["decision"],"reviewer_id":actor,"review_note":values["note"]}
         case "agreements","publish":
             change = {"status":"已公示","published_at":now}
-        case "ingestion_events","quality_review":
-            change = review_event(row_id,row,values["status"],values["note"])
         case "feedback","receive" | "handle":
             site = raw_record("green_sites",row["green_site_id"])
             handling = {"feedback_id":row_id,"organization_id":site["organization_id"],"user_id":actor,"content":values["note"]}
@@ -350,7 +368,6 @@ def perform(key,row_id,action_id,payload):
             if action_id=="handle":
                 return {"id":handling_id}
             change = {"status":"处理中"}
-            sync_manual_review(key,row_id,"已核验","来件已受理，由责任单位处理。")
         case "feedback","resolve":
             change = {"status":"已办结",**values}
         case "users","access":

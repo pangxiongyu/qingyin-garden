@@ -12,8 +12,6 @@ ORDER = "admin manager crew"
 PEST = "admin pest manager"
 FACILITY = "admin facility manager"
 PUBLIC = "admin manager public"
-INTAKE = "admin manager pest facility"
-SOURCES = ("人工", "设备", "气象接入", "城管平台", "AI识别")
 GROUPS = ("资源与古树", "养护与工单", "病虫害防治", "灌溉与设施", "公众与认养", "系统管理")
 PROJECTS = "修剪 除草 施肥 补植 保洁 防寒"
 HEALTH = "良好 一般 衰弱 濒危"
@@ -73,7 +71,7 @@ MODULES = {
     "green_sites": ledger("绿地台账",0,ALL,RESOURCE,"code name type district grade area",
         F("code","绿地编号"),F("name","绿地名称"),E("type","绿地类型","公园绿地 防护绿地 附属绿地 生产绿地"),
         F("area","面积（平方米）","number"),F("district","行政区"),E("grade","养护等级","特级 一级 二级"),LON,LAT,
-        F("built_year","建成年份","int"),ORG,F("boundary","边界坐标（GeoJSON）","json",optional=True),org="t.organization_id"),
+        F("built_year","建成年份","int"),ORG,F("boundary","绿地边界","json",optional=True),org="t.organization_id"),
     "site_changes": ledger("绿地变更",0,RESOURCE,"","green_site_id status created_at",
         SITE,F("proposed","提议变更","json"),STATE,F("created_at","提交时间"),R("reviewer_id","审核人","users",True),org="g.organization_id",joins=SITE_JOIN),
     "ancient_trees": ledger("古树名木",0,RESOURCE,RESOURCE,"code plant_id age protection health green_site_id",
@@ -182,11 +180,6 @@ MODULES = {
     "audit_log": ledger("审计日志",5,"admin","","user_id entity row_id operation created_at",
         R("user_id","操作人","users"),F("entity","数据表"),F("row_id","记录编号"),F("operation","操作"),
         F("created_at","时间"),F("changes","变更内容","json")),
-    "ingestion_events": ledger("数据接入与核验",5,INTAKE,"","source kind provider status observed_at",
-        F("source","数据来源"),F("provider","来源通道"),F("external_id","来源记录号"),F("kind","数据类型"),
-        F("status","质量状态"),F("quality_note","质量说明","textarea"),F("observed_at","采集时间"),F("received_at","接收时间"),
-        F("payload","接入数据","json"),R("reviewer_id","核验人","users",True),
-        F("reviewed_at","人工核验时间",optional=True),org="t.organization_id"),
 }
 
 READONLY = {

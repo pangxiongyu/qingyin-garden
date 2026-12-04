@@ -5,6 +5,7 @@ import {
   mountHomePreviews, pagination, reportLink, retryPreview, schedule, table
 } from "./workbench.js";
 import { analysisFilters, analysisSection, loadAnalysis, selectRank } from "./analytics.js";
+import { boundaryField, mountBoundary } from "./boundary.js";
 
 const root = $("#root");
 const mobile = matchMedia("(max-width: 820px)");
@@ -280,6 +281,7 @@ function account() {
     <p>${esc(roleName())}</p></div></div><div class="form-footer">${btn("退出登录","data-logout","log-out")}</div>`,"form-dialog");
 }
 function field(f, emptyLabel = "请选择") {
+  if (f.key === "boundary") return boundaryField(f);
   const value=esc(f.value??"");
   const required=f.required?"required":"";
   const key=esc(f.key);
@@ -343,18 +345,18 @@ async function showForm(path,method,title) {
     const fields = data.fields.map(f => field(f, workOrder && f.key === "plan_id" ? "无来源计划（临时工单）" : undefined));
     if (workOrder) fields.splice(-1, 0, '<p id="work-order-plan-note" class="field-help" hidden>以上信息来自所选计划。更换计划可更新这三项。</p>');
     overlay(data.label||title,`<form id="record-form" ${workOrder ? "data-work-order" : ""}><div class="form-grid">${fields.join("")}</div>
-      ${data.hint ? `<p>${esc(data.hint)}</p>` : data.fields.length ? "" : "<p>确认执行此操作？</p>"}
+      ${data.fields.length ? "" : "<p>确认执行此操作？</p>"}
       <p class="form-error" role="alert" hidden></p>
       <div class="form-footer">${btn("取消","data-close")}<button class="btn primary" type="submit">确认提交</button></div></form>`,"form-dialog");
-    if (workOrder) syncOrderForm($("#record-form"), data.fields);
+    const form = $("#record-form");
+    if (workOrder) syncOrderForm(form, data.fields);
+    const boundary = data.fields.find(f => f.key === "boundary");
+    if (boundary) activeForm.readBoundary = mountBoundary(form, boundary.value);
   } catch(error) { if(version===modalVersion&&$("#overlay").open) overlay("无法读取表单",`<p role="alert">${esc(error.message)}</p>`); }
 }
-function detailValue(key, f) {
+function detailValue(f) {
   if (f.type === "image" && f.value) {
     return `<a class="text-link" href="${esc(f.value)}" target="_blank" rel="noopener">查看现场照片</a>`;
-  }
-  if (key === "ingestion_events" && f.type === "json") {
-    return `<pre class="ingestion-payload">${esc(JSON.stringify(JSON.parse(f.value), null, 2))}</pre>`;
   }
   return esc(display(cleanValue(f.value)));
 }
@@ -380,7 +382,7 @@ async function detail(key,id) {
     overlay(d.label+" · "+d.title,`
      ${buttons.length?'<div class="detail-actions">'+buttons.join("")+"</div>":""}
      <div class="detail-layout ${historyPanel ? "has-history" : ""}">
-       <section><dl class="field-list">${d.fields.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${detailValue(key, f)}</dd></div>`).join("")}</dl></section>
+       <section><dl class="field-list">${d.fields.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${detailValue(f)}</dd></div>`).join("")}</dl></section>
        ${historyPanel}
      </div>`,mode,"记录编号 #"+id);
   } catch(error) { if(version===modalVersion&&$("#overlay").open) overlay("无法读取记录",`<p role="alert">${esc(error.message)}</p>`); }
@@ -419,11 +421,6 @@ async function start() {
 try { document.documentElement.classList.toggle("large",localStorage.getItem("garden-large")==="1"); } catch {}
 
 document.addEventListener("click",async event=>{
-  const point = event.target.closest("[data-plot-date]");
-  if (point) {
-    await openAnalysisChart(point, "intake", point.dataset.plotDate);
-    return;
-  }
   const anchor=event.target.closest("#nav a,.rail-home,[data-home-crumb],.skip-link");
   if (anchor) {
     if (anchor.matches(".skip-link")) { event.preventDefault(); $("#main")?.focus(); return; }
@@ -482,7 +479,6 @@ document.addEventListener("click",async event=>{
     }
     else if (data.chart) await openChart({ id: data.chart, category: data.category, days: data.days });
     else if (data.analysisChart) await openAnalysisChart(button, data.analysisChart, data.category);
-    else if ("intakeDetail" in data) await openAnalysisChart(button, "intake", $("[data-intake-date]", button.parentElement).value);
     else if (data.rankView) selectRank(button);
     else if ("retryAnalysis" in data) await loadAnalysis(button.closest("[data-analysis-section]"));
     else if (data.chartPage && activeChart) await openChart(activeChart, Number(data.chartPage));
@@ -534,6 +530,11 @@ document.addEventListener("submit",async event=>{
     if (form.hasAttribute("data-work-order") && values.plan_id) {
       for (const key of orderPlanFields) values[key] = form.elements[key].value;
     }
+    if (command.readBoundary) {
+      const boundary = command.readBoundary();
+      if (!boundary) return;
+      Object.assign(values, boundary);
+    }
     for (const f of command.fields.filter(field=>field.type==="image")) {
       const file=values[f.key];
       if (!file?.size) {delete values[f.key]; continue;}
@@ -545,7 +546,6 @@ document.addEventListener("submit",async event=>{
     }
     const result=await api(command.url,values,command.method);
     if (!form.isConnected) return;
-    if (result.open_record) { await detail(result.open_record.module, result.open_record.id); return; }
     close(); toast(result.rework_id?`已创建返工工单 #${result.rework_id}`:result.message); await render();
   } catch(problem) { error.textContent=problem.message;error.hidden=false; }
   finally {
