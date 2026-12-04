@@ -4,7 +4,8 @@ from decimal import Decimal
 import json
 
 from flask import g
-from catalog import E, F, R, HEALTH, PROJECTS, RESOURCE, editable_fields
+from pymysql.err import IntegrityError
+from catalog import ADOPTION_TYPES, E, F, R, HEALTH, PROJECTS, RESOURCE, editable_fields
 from db.core import hash_password
 from repository import Problem, audit, execute, first, insert, label, member, module, raw_record, update, values_for
 
@@ -163,6 +164,9 @@ def create_record(key,payload):
     match key:
         case "green_sites":
             values["boundary"] = normalize_boundary(values["boundary"])
+        case "adoption_targets":
+            selected = [kind for field, kind in ADOPTION_TYPES.items() if values[field] is not None]
+            require(selected == [values["object_type"]], "请选择一个与认养类型一致的对象。")
         case "users":
             validate_account(values)
             password = values.pop("password")
@@ -252,7 +256,12 @@ def create_record(key,payload):
             require(1<=values["period"]<=periods,"履约期次超出协议周期。")
             require(agreement["signed_at"]<=values["fulfilled_at"]<=NOW(),"履约时间须在签约后且不晚于当前时间。")
             values["reviewer_id"] = actor
-    row_id = insert(key,values)
+    try:
+        row_id = insert(key,values)
+    except IntegrityError as error:
+        if key == "adoption_targets" and error.args[0] == 1062:
+            raise Problem("该对象已有认养项目，请刷新后选择其他对象。",409) from error
+        raise
     audit(key,row_id,"新增",values)
     return row_id
 

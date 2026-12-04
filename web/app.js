@@ -352,6 +352,26 @@ async function showForm(path,method,title) {
     if (workOrder) syncOrderForm(form, data.fields);
     const boundary = data.fields.find(f => f.key === "boundary");
     if (boundary) activeForm.readBoundary = mountBoundary(form, boundary.value);
+    if (activeForm.url === "modules/adoption_targets" && method === "POST") {
+      const type = form.elements.object_type;
+      const targets = data.fields.filter(f => f.adoption_type);
+      const syncTargets = () => {
+        let available = false;
+        for (const f of targets) {
+          const control = form.elements[f.key];
+          const active = f.adoption_type === type.value;
+          control.closest("label").style.display = active ? "" : "none";
+          control.disabled = !active;
+          control.required = active;
+          if (!active) control.value = "";
+          if (active && f.options.length) available = true;
+          if (active && !f.options.length) control.options[0].text = "没有可新增的对象，请先登记新的" + f.label + "档案，或更换类型";
+        }
+        form.querySelector('[type="submit"]').disabled = !available;
+      };
+      type.addEventListener("change", syncTargets);
+      syncTargets();
+    }
   } catch(error) { if(version===modalVersion&&$("#overlay").open) overlay("无法读取表单",`<p role="alert">${esc(error.message)}</p>`); }
 }
 function detailValue(f) {

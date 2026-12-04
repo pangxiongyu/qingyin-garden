@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from flask import g
 from db.core import connect
-from catalog import MODULES, NOTICE_ORIGINS, ROLES
+from catalog import ADOPTION_TYPES, MODULES, NOTICE_ORIGINS, ROLES
 
 class Problem(Exception):
     def __init__(self, message, status=400):
@@ -98,7 +98,9 @@ LABEL_SELECTS = {
     "pests":"t.name", "materials":"t.name", "pesticides":"t.name", "users":"t.name",
     "ancient_trees":"t.code", "facilities":"CONCAT(t.type,' · ',t.code)", "adoption_targets":"x.name",
     "plans":"CONCAT('#',t.id,' · ',t.project)", "work_orders":"CONCAT('#',t.id,' · ',t.project)",
-    "monitoring":"CONCAT('#',t.id,' · ',t.severity)", "applications":"CONCAT('#',t.id,' · ',t.applicant_name)",
+    "monitoring":"CONCAT('#',t.id,' · ',t.severity)",
+    "applications":"CONCAT('#',t.id,' · ',t.applicant_name,'（',x.name,'）')",
+    "agreements":"CONCAT('#',t.id,' · 申请#',a.id,' · ',a.applicant_name,'（',x.name,'）')",
     "treatment_plans":"CONCAT('#',t.id,' · ',t.title)",
     "irrigation_advice":"CONCAT('#',t.id,' · ',f.code,' · ',t.status)",
 }
@@ -109,7 +111,7 @@ def label(key, row_id):
         expression = LABEL_SELECTS.get(key)
         if not expression:
             return "#" + str(row_id)
-        joins = MODULES[key].joins if key in ("adoption_targets","irrigation_advice") else ""
+        joins = MODULES[key].joins if key in ("adoption_targets","irrigation_advice","applications","agreements") else ""
         found = first(f"SELECT {expression} AS label FROM {key} t {joins} WHERE t.id=%s",(row_id,))
         labels[token] = found["label"] if found else "#" + str(row_id)
     return labels[token]
@@ -153,18 +155,23 @@ def rendered(meta,row,summary=False):
         result[field.key] = scalar(value)
     return result
 
-def field_spec(field, current=None, *, work_order=False):
+def field_spec(field, current=None, *, work_order=False, adoption_target=False):
     value = scalar(current)
     if value and field.kind == "datetime-local":
         value = str(value).replace(" ","T")[:16]
     options = []
+    adoption_type = ADOPTION_TYPES.get(field.key) if adoption_target else None
     if field.ref:
         target = module(field.ref)
         select, values = source(field.ref,target)
+        if adoption_type:
+            select += f" AND NOT EXISTS (SELECT 1 FROM adoption_targets a WHERE a.{field.key}=t.id)"
         if field.ref=="treatment_plans":
             select += " AND t.status='已批准'"
         if field.ref=="irrigation_advice":
             select += " AND t.status='已确认' AND t.volume>0"
+        if field.ref=="applications":
+            select += " AND t.status='通过' AND NOT EXISTS (SELECT 1 FROM agreements z WHERE z.application_id=t.id)"
         expression = LABEL_SELECTS.get(field.ref,"CONCAT('#',t.id)")
         extra = ""
         if work_order and field.ref=="plans":
@@ -177,7 +184,7 @@ def field_spec(field, current=None, *, work_order=False):
     elif field.choices:
         options = [{"value":x,"label":ROLES.get(x,x)} for x in field.choices]
     return {"key":field.key,"label":field.label,"type":field.kind,"value":value,
-            "required":not field.optional,"options":options}
+            "required":not field.optional,"options":options, **({"adoption_type":adoption_type} if adoption_type else {})}
 
 def values_for(fields, payload):
     result = {}

@@ -1,6 +1,8 @@
 """Form fields, role permissions and SQL projections for the five ledgers."""
 from dataclasses import dataclass
 
+ADOPTION_TYPES = {"green_site_id": "绿地", "ancient_tree_id": "古树名木", "facility_id": "设施"}
+
 ROLES = {
     "admin": "系统管理员", "resource": "绿地资源管理员", "crew": "养护班组长",
     "pest": "植保技术员", "facility": "设施运维人员", "manager": "园林管理机构", "public": "公众用户",

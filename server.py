@@ -260,7 +260,8 @@ def create_app():
         if key=="agreements":
             related.append({"module":"applications","id":row["application_id"],"label":"查看认养申请"})
         create_related = []
-        if key in ("monitoring","treatment_plans","treatments","irrigation_advice","irrigation","moisture_readings","facilities"):
+        if key in ("monitoring","treatment_plans","treatments","irrigation_advice","irrigation",
+                   "moisture_readings","facilities","applications","agreements","fulfillments"):
             related, create_related = workflow_links(key,row,related)
         return jsonify(label=meta.label,title=title,fields=[{"key":k,"label":definitions[k].label,"value":v,"type":definitions[k].kind}
                        for k,v in fields.items() if k!="id"],
@@ -300,6 +301,19 @@ def create_app():
             reading=first("SELECT id FROM moisture_readings WHERE facility_id=%s ORDER BY measured_at DESC LIMIT 1",(row["id"],))
             if reading:
                 related.append({"module":"moisture_readings","id":reading["id"],"label":"查看最新墒情"})
+        elif key=="applications":
+            signed=first("SELECT id FROM agreements WHERE application_id=%s",(row["id"],))
+            if signed:
+                related.append({"module":"agreements","id":signed["id"],"label":"查看认养协议 #"+str(signed["id"])})
+            elif row["status"]=="通过" and member(MODULES["agreements"].create):
+                create_related.append({"module":"agreements","label":"签订认养协议"})
+        elif key=="agreements":
+            if member(MODULES["fulfillments"].create):
+                create_related.append({"module":"fulfillments","label":"登记认养履约"})
+            for item in query("SELECT id,period FROM fulfillments WHERE agreement_id=%s ORDER BY period DESC LIMIT 5",(row["id"],)):
+                related.append({"module":"fulfillments","id":item["id"],"label":f"查看第 {item['period']} 期履约"})
+        elif key=="fulfillments":
+            related.append({"module":"agreements","id":row["agreement_id"],"label":"查看认养协议 #"+str(row["agreement_id"])})
         return related,create_related
 
     @app.get("/api/modules/<key>/form")
@@ -327,7 +341,17 @@ def create_app():
                 raise Problem("需要已确认、未执行的有效建议。",409)
             measurement=raw_record("moisture_readings",advice["moisture_reading_id"])
             preset={"advice_id":source_id,"facility_id":measurement["facility_id"]}
-        return jsonify(fields=[{**field_spec(f,preset.get(f.key),work_order=key=="work_orders"),"locked":f.key in preset}
+        elif source_id and key=="agreements":
+            application = raw_record("applications",source_id)
+            if application["status"]!="通过":
+                raise Problem("认养申请须先通过审核。",409)
+            if first("SELECT id FROM agreements WHERE application_id=%s",(source_id,)):
+                raise Problem("该认养申请已签订协议。",409)
+            preset={"application_id":source_id}
+        elif source_id and key=="fulfillments":
+            raw_record("agreements",source_id)
+            preset={"agreement_id":source_id}
+        return jsonify(fields=[{**field_spec(f,preset.get(f.key),work_order=key=="work_orders",adoption_target=key=="adoption_targets"),"locked":f.key in preset}
                                for f in editable_fields(key)])
 
     @app.get("/api/modules/<key>/<int:row_id>/form")
