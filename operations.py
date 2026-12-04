@@ -211,6 +211,8 @@ def create_record(key,payload):
         case "agreements":
             application = raw_record("applications",values["application_id"],lock=True)
             values["amount"] = application["amount"]
+            if not first("SELECT id FROM agreements WHERE id=%s OR application_id=%s",(application["id"],application["id"])):
+                values["id"] = application["id"]
         case "fulfillments":
             agreement = raw_record("agreements",values["agreement_id"],lock=True)
             application = raw_record("applications",agreement["application_id"])

@@ -247,15 +247,22 @@ def start():
     try:
         with connect(admin=True,schema=None) as conn, conn.cursor() as cur:
             cur.execute('SELECT @@datadir p')
-            if Path(cur.fetchone()['p']).resolve() != data.resolve():
-                raise RuntimeError('端口上的实例目录与本项目不符。')
-            running = True
+            if Path(cur.fetchone()['p']).resolve() == data.resolve():
+                running = True
     except pymysql.err.OperationalError as error:
-        if error.args[0] != 2003:
+        if error.args[0] not in (2003, 1045):
             raise RuntimeError('项目端口已被其他实例占用或凭据不匹配') from error
     if not running:
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1',cfg['port']))
+        for candidate_port in (cfg['port'], *range(33329, 33400)):
+            with socket.socket() as sock:
+                try:
+                    sock.bind(('127.0.0.1', candidate_port))
+                    if candidate_port != cfg['port']:
+                        cfg['port'] = candidate_port
+                        CONFIG.write_text(json.dumps(cfg), encoding='utf-8')
+                    break
+                except OSError:
+                    continue
         options = [executable('mysqld'), '--no-defaults', '--basedir='+str(binaries().parent),
                    '--datadir='+str(data), '--log-error='+str(RUNTIME/'mysql.log')]
         if not (data/'mysql').is_dir():
@@ -316,6 +323,10 @@ def start():
         (RUNTIME/'schema-ready-v6').touch()
     else:
         migrate_irrigation(upgrading=True)
+    from db.demo_samples import sync_agreement_ids
+    with connect(admin=True) as conn, conn.cursor() as cur:
+        sync_agreement_ids(cur)
+        conn.commit()
     print(f'MySQL {DATABASE} ready at 127.0.0.1:{cfg["port"]}')
 
 

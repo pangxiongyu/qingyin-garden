@@ -106,7 +106,9 @@ LABEL_SELECTS = {
     "pests":"t.name", "materials":"t.name", "pesticides":"t.name", "users":"t.name",
     "ancient_trees":"t.code", "facilities":"CONCAT(t.type,' · ',t.code)", "adoption_targets":"x.name",
     "plans":"CONCAT('#',t.id,' · ',t.project)", "work_orders":"CONCAT('#',t.id,' · ',t.project)",
-    "monitoring":"CONCAT('#',t.id,' · ',t.severity)", "applications":"CONCAT('#',t.id,' · ',t.applicant_name)",
+    "monitoring":"CONCAT('#',t.id,' · ',t.severity)",
+    "applications":"CONCAT('#',t.id,' · ',t.applicant_name,'（',x.name,'）')",
+    "agreements":"CASE WHEN t.id=a.id THEN CONCAT('#',t.id,' · ',a.applicant_name,'（',x.name,'）') ELSE CONCAT('#',t.id,' · 申请#',a.id,' · ',a.applicant_name,'（',x.name,'）') END",
     "treatment_plans":"CONCAT('#',t.id,' · ',t.title)",
     "irrigation_advice":"CONCAT('#',t.id,' · ',f.code,' · ',t.status)",
 }
@@ -117,7 +119,7 @@ def label(key, row_id):
         expression = LABEL_SELECTS.get(key)
         if not expression:
             return "#" + str(row_id)
-        joins = MODULES[key].joins if key in ("adoption_targets","irrigation_advice") else ""
+        joins = MODULES[key].joins if key in ("adoption_targets","irrigation_advice","applications","agreements") else ""
         found = first(f"SELECT {expression} AS label FROM {key} t {joins} WHERE t.id=%s",(row_id,))
         labels[token] = found["label"] if found else "#" + str(row_id)
     return labels[token]
@@ -173,6 +175,8 @@ def field_spec(field, current=None, *, work_order=False):
             select += " AND t.status='已批准'"
         if field.ref=="irrigation_advice":
             select += " AND t.status='已确认' AND t.volume>0"
+        if field.ref=="applications":
+            select += " AND t.status='通过' AND NOT EXISTS (SELECT 1 FROM agreements z WHERE z.application_id=t.id)"
         expression = LABEL_SELECTS.get(field.ref,"CONCAT('#',t.id)")
         extra = ""
         if work_order and field.ref=="plans":
@@ -237,7 +241,8 @@ def values_for(fields, payload):
     return result
 
 def insert(key,data):
-    return execute(f"INSERT INTO {key} ({','.join(data)}) VALUES ({','.join(['%s']*len(data))})",list(data.values()))
+    row_id = execute(f"INSERT INTO {key} ({','.join(data)}) VALUES ({','.join(['%s']*len(data))})",list(data.values()))
+    return data["id"] if data.get("id") is not None else row_id
 
 def update(key,row_id,data):
     execute(f"UPDATE {key} SET "+",".join(name+"=%s" for name in data)+" WHERE id=%s",[*data.values(),row_id])

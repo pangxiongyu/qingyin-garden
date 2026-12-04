@@ -122,7 +122,7 @@ def add_demo_samples(cur):
     def add(table, **fields):
         placeholders = ",".join(["%s"] * len(fields))
         cur.execute(f"INSERT INTO {table} ({','.join(fields)}) VALUES ({placeholders})", tuple(fields.values()))
-        return cur.lastrowid
+        return fields["id"] if fields.get("id") is not None else cur.lastrowid
 
     site = add("green_sites", code=SITE_CODE, name=SITE_NAME, type="公园绿地", area=1800,
                district=actors["district"], grade="二级", built_year=now.year - 1, organization_id=org, **coords)
@@ -259,7 +259,7 @@ def add_demo_samples(cur):
     application = add("applications", user_id=public_user, applicant_type="单位", applicant_name="志愿养护小组",
                       contact="站内联系", adoption_target_id=target, years=3, amount=400,
                       applied_at=now - timedelta(days=555), status="通过", reviewer_id=actors["manager"])
-    agreement = add("agreements", application_id=application, signed_at=now - timedelta(days=540), amount=400,
+    agreement = add("agreements", id=application, application_id=application, signed_at=now - timedelta(days=540), amount=400,
                     cycle="季", status="已公示", published_at=now - timedelta(days=538))
     add("fulfillments", agreement_id=agreement, period=1, fulfilled_at=now - timedelta(days=460),
         method="志愿服务", content="志愿小组完成第一期树池清理。", reviewer_id=actors["manager"])
@@ -275,4 +275,34 @@ def add_demo_samples(cur):
     add("audit_log", user_id=admin["id"], entity="green_sites", row_id=site, operation=IMPORT_ACTION,
         changes=document({"code": SITE_CODE, "sample": "course-v1"}))
     cur.execute("CALL refresh_notices()")
+    return True
+
+
+def sync_agreement_ids(cur):
+    """Align agreements.id with agreements.application_id so agreement numbers match application numbers."""
+    cur.execute("SELECT id, application_id FROM agreements WHERE id <> application_id ORDER BY id FOR UPDATE")
+    misaligned = cur.fetchall()
+    if not misaligned:
+        return False
+    cur.execute("SELECT COALESCE(MAX(GREATEST(id, application_id)), 0) + 1000000 AS offset_base FROM agreements")
+    offset = int(cur.fetchone()["offset_base"])
+    cur.execute("SET FOREIGN_KEY_CHECKS = 0")
+    try:
+        for row in misaligned:
+            old_id, temp_id = int(row["id"]), int(row["id"]) + offset
+            cur.execute("UPDATE fulfillments SET agreement_id=%s WHERE agreement_id=%s", (temp_id, old_id))
+            cur.execute("UPDATE notices SET source_id=%s WHERE kind='履约提醒' AND source_id=%s", (temp_id, old_id))
+            cur.execute("UPDATE audit_log SET row_id=%s WHERE entity='agreements' AND row_id=%s", (temp_id, old_id))
+            cur.execute("UPDATE agreements SET id=%s WHERE id=%s", (temp_id, old_id))
+        for row in misaligned:
+            temp_id, new_id = int(row["id"]) + offset, int(row["application_id"])
+            cur.execute("UPDATE fulfillments SET agreement_id=%s WHERE agreement_id=%s", (new_id, temp_id))
+            cur.execute("UPDATE notices SET source_id=%s WHERE kind='履约提醒' AND source_id=%s", (new_id, temp_id))
+            cur.execute("UPDATE audit_log SET row_id=%s WHERE entity='agreements' AND row_id=%s", (new_id, temp_id))
+            cur.execute("UPDATE agreements SET id=%s WHERE id=%s", (new_id, temp_id))
+    finally:
+        cur.execute("SET FOREIGN_KEY_CHECKS = 1")
+    cur.execute("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM agreements")
+    next_id = int(cur.fetchone()["next_id"])
+    cur.execute(f"ALTER TABLE agreements AUTO_INCREMENT = {next_id}")
     return True
