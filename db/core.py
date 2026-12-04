@@ -13,19 +13,22 @@ from pymysql.cursors import DictCursor
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTANCE = hashlib.sha256(str(ROOT).lower().encode()).hexdigest()[:12]
-RUNTIME = Path(os.getenv('GARDEN_RUNTIME', Path(os.getenv('LOCALAPPDATA', Path.home())) / 'UrbanGarden' / INSTANCE))
+BASE_RUNTIME = Path(os.getenv('GARDEN_RUNTIME', Path(os.getenv('LOCALAPPDATA', Path.home())) / 'UrbanGarden' / INSTANCE))
+SIMPLE_DATA = os.getenv('GARDEN_SIMPLE_DATA') == '1'
+RUNTIME = BASE_RUNTIME.with_name(BASE_RUNTIME.name + '-simple') if SIMPLE_DATA else BASE_RUNTIME
 CONFIG = RUNTIME / 'private.json'
 DATABASE = 'urban_garden'
 
 
-def config():
-    if not CONFIG.is_file():
+def config(runtime=None):
+    path = CONFIG if runtime is None else runtime / 'private.json'
+    if not path.is_file():
         raise RuntimeError('请先运行 python -m db.start 初始化独立数据库')
-    return json.loads(CONFIG.read_text('utf-8'))
+    return json.loads(path.read_text('utf-8'))
 
 
-def connect(*, admin=False, schema=DATABASE, port=None):
-    cfg = config()
+def connect(*, admin=False, schema=DATABASE, port=None, runtime=None):
+    cfg = config(runtime)
     return pymysql.connect(host='127.0.0.1', port=port or cfg['port'],
                            user='root' if admin else 'garden_app',
                            password=cfg['root'] if admin else cfg['app'],

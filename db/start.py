@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import pymysql
-from db.core import ROOT, RUNTIME, CONFIG, DATABASE, connect, config
+from db.core import ROOT, RUNTIME, CONFIG, DATABASE, SIMPLE_DATA, connect, config
 
 HIDDEN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -234,7 +234,8 @@ def migrate_irrigation(*, upgrading=False):
 def start():
     RUNTIME.mkdir(parents=True, exist_ok=True)
     if not CONFIG.exists():
-        cfg = {'port':int(os.getenv('GARDEN_DB_PORT','33327')), 'root':secrets.token_hex(32),
+        port = os.getenv('GARDEN_SIMPLE_DB_PORT','33328') if SIMPLE_DATA else os.getenv('GARDEN_DB_PORT','33327')
+        cfg = {'port':int(port), 'root':secrets.token_hex(32),
                'app':secrets.token_hex(32)}
         with CONFIG.open('x',encoding='utf-8') as out:
             json.dump(cfg,out)
@@ -295,7 +296,10 @@ def start():
             invoke_sql((ROOT/'db'/name).read_bytes())
         invoke_sql(routine_sections()[0])
         migrate_irrigation()
-        from db.seed import seed
+        if SIMPLE_DATA:
+            from db.simple_seed import seed
+        else:
+            from db.seed import seed
         seed()
         (RUNTIME/'schema-ready-v2').touch()
     elif not (RUNTIME/'schema-ready-v4').exists():

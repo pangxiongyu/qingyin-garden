@@ -14,7 +14,7 @@ from pymysql import MySQLError
 
 from analytics import analysis, analysis_records
 from catalog import ALL, FACILITY, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
-from db.core import PASSWORD_SCHEME, hash_password, verify_password
+from db.core import PASSWORD_SCHEME, SIMPLE_DATA, hash_password, verify_password
 from db.ingestion import IntakeError, authenticate_city
 from db.stripe_pay import verify_webhook
 from db.weather import WeatherError, receive_sensor, weather_loop
@@ -24,7 +24,7 @@ from repository import Problem, audit, db, execute, field_spec, first, insert, l
 from workbench import chart_records, charts, handover, notifications, read_notice, unread_count
 
 ROOT = Path(__file__).resolve().parent
-COOKIE = "garden_session"
+COOKIE = "garden_simple_session" if SIMPLE_DATA else "garden_session"
 IDLE = 1800
 LIFETIME = 28800
 PENDING_ORDER_FILTER = " AND t.status IN ('待派单','已派单','作业中','已完工')"
@@ -163,7 +163,7 @@ def create_app():
     @app.get("/api/health")
     def health():
         first("SELECT id FROM green_sites LIMIT 1")
-        return jsonify(service="urban-garden",ready=True)
+        return jsonify(service="urban-garden-simple" if SIMPLE_DATA else "urban-garden",ready=True)
 
     @app.get("/api/bootstrap")
     def bootstrap():

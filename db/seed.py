@@ -12,6 +12,12 @@ PEST_LATIN = ["Aphis craccivora","Alternaria alternata","Dendrolimus tabulaeform
 JOBS = ["修剪","除草","施肥","补植","保洁","防寒"]
 SEASONS = ["春","夏","秋","冬"]
 PASSWORD = "Garden2026!"
+DEFAULT_ACCOUNTS = (
+    ("admin","沈宁","admin",1,None),("resource","陆清","resource",2,None),("crew","周松","crew",4,1),
+    ("pest","方棠","pest",2,None),("facility","许澜","facility",2,None),("manager","苏岩","manager",2,None),
+    ("public","唐禾","public",None,None),("public2","冯叶","public",None,None),("resource2","姚川","resource",3,None),
+    ("crew2","顾山","crew",10,7),("manager2","程枝","manager",3,None),("facility2","段汀","facility",3,None),
+)
 
 def ensure_pest_area_boundary(cursor):
     """Keep one demonstration observation whose area alone triggers an alert."""
@@ -73,14 +79,8 @@ def seed():
             *[(i+3,2 if i<=6 else 3,SITES[i-1]+"养护站","云台区" if i<=6 else "鹭溪区","养护单位") for i in ids],
         ])
         add("teams","id organization_id name", [(i,i+3,SITES[i-1]+"养护班组") for i in ids])
-        accounts = [
-            ("admin","沈宁","admin",1,None),("resource","陆清","resource",2,None),("crew","周松","crew",4,1),
-            ("pest","方棠","pest",2,None),("facility","许澜","facility",2,None),("manager","苏岩","manager",2,None),
-            ("public","唐禾","public",None,None),("public2","冯叶","public",None,None),("resource2","姚川","resource",3,None),
-            ("crew2","顾山","crew",10,7),("manager2","程枝","manager",3,None),("facility2","段汀","facility",3,None),
-        ]
         add("users","id username password_hash name role organization_id team_id",[
-            (i,name,hash_password(PASSWORD),display,role,org,team) for i,(name,display,role,org,team) in enumerate(accounts,1)
+            (i,name,hash_password(PASSWORD),display,role,org,team) for i,(name,display,role,org,team) in enumerate(DEFAULT_ACCOUNTS,1)
         ])
         add("plants","id name latin_name category",[(i,PLANTS[i-1],LATIN[i-1],"乔木" if i<=10 else "花卉") for i in ids])
         supplies=["支撑杆","园林营养土","缓释肥","椰丝毯","覆盖树皮","树干保护带","种植基质","草籽","滴灌管","保水剂","捆扎带","修剪锯片"]
