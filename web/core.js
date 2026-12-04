@@ -8,6 +8,7 @@ export const state = {
   tab: null,
   query: "",
   status: "",
+  searchMode: "content",
   pageNo: 1,
 };
 export const $ = (s, el = document) => el.querySelector(s);

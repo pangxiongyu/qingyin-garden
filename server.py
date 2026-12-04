@@ -20,7 +20,7 @@ from db.stripe_pay import verify_webhook
 from db.weather import WeatherError, receive_sensor, weather_loop
 from integrations import city_status, city_ticket, receive_measurement, receive_stripe, result as intake_result
 from operations import actions_for, create_record, edit_record, fields_for_action, perform
-from repository import Problem, audit, db, execute, field_spec, first, insert, label, member, module, query, raw_record, rendered, scalar, scope, source
+from repository import Problem, audit, content_search_expressions, db, execute, field_spec, first, insert, label, member, module, query, raw_record, rendered, scalar, scope, source
 from workbench import chart_records, charts, handover, notifications, read_notice, unread_count
 
 ROOT = Path(__file__).resolve().parent
@@ -213,6 +213,8 @@ def create_app():
         if pending_orders:
             select += PENDING_ORDER_FILTER
         q = request.args.get("q","").strip()[:80]
+        mode = request.args.get("mode","")
+        pest_search = meta.group == "病虫害防治"
         selected = request.args.get("status","")
         status_field = next((f for f in meta.fields if f.key=="status"),None)
         statuses = []
@@ -222,12 +224,26 @@ def create_app():
                 select += " AND t.status=%s"
                 params = [*params,selected]
         if q:
-            search_keys = [f.key for f in meta.fields if f.key in meta.summary and not f.ref and f.key!="name"]
-            search = ["CAST(t.id AS CHAR)",*["t."+item for item in search_keys]]
-            if "name" in meta.summary:
-                search.append("x.name" if key=="adoption_targets" else "t.name")
-            select += " AND CONCAT_WS(' ',"+",".join(search)+") LIKE %s"
-            params = [*params,"%"+q+"%"]
+            if pest_search and mode in ("id","content"):
+                if mode == "id":
+                    number = q[1:] if q.startswith("#") else q
+                    try:
+                        row_id = int(number)
+                    except ValueError:
+                        select += " AND FALSE"
+                    else:
+                        select += " AND t.id=%s"
+                        params = [*params,row_id]
+                else:
+                    select += " AND CONCAT_WS(' ',"+",".join(content_search_expressions(meta,key))+") LIKE %s"
+                    params = [*params,"%"+q+"%"]
+            else:
+                search_keys = [f.key for f in meta.fields if f.key in meta.summary and not f.ref and f.key!="name"]
+                search = ["CAST(t.id AS CHAR)",*["t."+item for item in search_keys]]
+                if "name" in meta.summary:
+                    search.append("x.name" if key=="adoption_targets" else "t.name")
+                select += " AND CONCAT_WS(' ',"+",".join(search)+") LIKE %s"
+                params = [*params,"%"+q+"%"]
         count = first(f"SELECT COUNT(*) AS total {select}",params)["total"]
         size = min(12,max(1,request.args.get("size",12,type=int)))
         page = min(page,max(1,(count+size-1)//size))

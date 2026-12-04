@@ -119,6 +119,30 @@ def label(key, row_id):
         labels[token] = found["label"] if found else "#" + str(row_id)
     return labels[token]
 
+SEARCH_SKIP_KINDS = {"json","password","image"}
+
+def reference_search(field):
+    """Searchable SQL expression for a foreign key, using its visible label."""
+    joins = MODULES[field.ref].joins.replace("t.","s.") if field.ref in MODULES else ""
+    expression = LABEL_SELECTS.get(field.ref,"CONCAT('#',s.id)").replace("t.","s.")
+    return f"(SELECT {expression} FROM {field.ref} s {joins} WHERE s.id=t.{field.key})"
+
+def content_search_expressions(meta, key=""):
+    """Visible record content, including labels behind foreign keys. IDs are excluded."""
+    expressions = []
+    for field in meta.fields:
+        if field.kind in SEARCH_SKIP_KINDS:
+            continue
+        if key == "adoption_targets" and field.key == "name":
+            expressions.append("x.name")
+        elif field.ref:
+            expressions.append(reference_search(field))
+        elif field.kind == "bool":
+            expressions.append(f"(CASE WHEN t.{field.key} THEN '是' ELSE '否' END)")
+        else:
+            expressions.append(f"CAST(t.{field.key} AS CHAR)")
+    return expressions or ["''"]
+
 def rendered(meta,row,summary=False):
     result = {"id":row["id"]}
     for field in meta.fields:
