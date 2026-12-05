@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 from pymysql import MySQLError
 
+from catalog import GROUPS, MODULES
 from db.core import PASSWORD_SCHEME, connect, transaction, verify_password
 from db.demo_samples import DRIP_CODE, IMPORT_ACTION, SITE_CODE, SITE_NAME, add_demo_samples
 from db.repair_demo import repair_demo
@@ -451,6 +452,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreater(content.json["total"], 0)
         host = self.client.get("/api/modules/pests", query_string={"q":"国槐","mode":"content"})
         self.assertGreater(host.json["total"], 0)
+
+    def test_business_ledgers_share_content_and_number_search(self):
+        self.sign_in("admin")
+        for key, meta in MODULES.items():
+            with self.subTest(module=key):
+                response = self.client.get(f"/api/modules/{key}",query_string={"q":"清溪","mode":"content"})
+                self.assertEqual(response.status_code,200,response.json)
+                self.assertEqual(response.json["supports_search_modes"],meta.group in GROUPS[:5])
+
+        for key, keyword in (("green_sites","清溪公园"),("work_orders","清溪公园"),
+                             ("moisture_readings","SS-001"),("agreements","清溪公园志愿小组")):
+            with self.subTest(module=key,keyword=keyword):
+                url = f"/api/modules/{key}"
+                for number in ("1","#1"):
+                    exact = self.client.get(url,query_string={"q":number,"mode":"id"})
+                    self.assertEqual(exact.status_code,200,exact.json)
+                    self.assertEqual([row["id"] for row in exact.json["rows"]],[1])
+                content = self.client.get(url,query_string={"q":keyword,"mode":"content"})
+                self.assertIn(1,[row["id"] for row in content.json["rows"]])
+
+        for key, code in (("green_sites","GD-001"),("ancient_trees","GS-001"),("facilities","SS-001")):
+            with self.subTest(module=key,code=code):
+                url = f"/api/modules/{key}"
+                exact = self.client.get(url,query_string={"q":code,"mode":"id"})
+                self.assertEqual([row["id"] for row in exact.json["rows"]],[1])
+                partial = self.client.get(url,query_string={"q":code[:-1],"mode":"id"})
+                self.assertEqual(partial.json["total"],0)
+
+        self.sign_in("crew")
+        unavailable = self.client.get("/api/modules/work_orders",query_string={"q":"#2","mode":"id"})
+        self.assertEqual(unavailable.status_code,200,unavailable.json)
+        self.assertEqual(unavailable.json["total"],0)
 
     def test_workbench_statistics_and_handover_follow_account_scope(self):
         self.sign_in("admin")

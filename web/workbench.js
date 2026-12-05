@@ -11,11 +11,15 @@ export const reportLink = (id) => link("reports") + "?" + new URLSearchParams({ 
 export const cleanValue = (value) =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value) ? cleanDate(value) : value;
 
+export const visibleRecordFields = (fields, module) =>
+  module === "moisture_readings" ? fields.filter(field => field.key !== "source") : fields;
+
 export function table(columns, rows, module, preview = false) {
   if (!rows.length) return preview ? '<p class="workbench-placeholder">暂无记录</p>' : empty("暂无符合条件的记录");
-  const status = preview && module && columns.find(c => c.key === "status");
-  const fields = status ? [...columns.filter(c => c !== status).slice(0, 2), status]
-    : preview ? columns.slice(0, 3) : columns;
+  const visibleColumns = visibleRecordFields(columns, module);
+  const status = preview && module && visibleColumns.find(c => c.key === "status");
+  const fields = status ? [...visibleColumns.filter(c => c !== status).slice(0, 2), status]
+    : preview ? visibleColumns.slice(0, 3) : visibleColumns;
   const cell = (column, row, index) => {
     const value = display(cleanValue(row[column.key]));
     if (preview && module && index === 0) {

@@ -118,6 +118,17 @@ def label(key, row_id):
 
 SEARCH_SKIP_KINDS = {"json","password","image"}
 
+def record_number_search(meta, value):
+    number = value.removeprefix("#")
+    if number.isdecimal():
+        row_id = int(number)
+        if 0 < row_id <= 2_147_483_647:
+            return "t.id=%s", [row_id]
+        return "FALSE", []
+    if "code" in meta.summary and not value.startswith("#"):
+        return "t.code=%s", [value]
+    return "FALSE", []
+
 def reference_search(field):
     """Searchable SQL expression for a foreign key, using its visible label."""
     joins = MODULES[field.ref].joins.replace("t.","s.") if field.ref in MODULES else ""

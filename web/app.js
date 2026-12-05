@@ -2,7 +2,7 @@ import {state, $, esc, icon, api, overlay, close, toast, btn, link, mod, modules
 
 import {
   chartSection, cleanValue, dashboard, handoverSections, inbox, loadCharts,
-  mountHomePreviews, pagination, reportLink, retryPreview, schedule, table
+  mountHomePreviews, pagination, reportLink, retryPreview, schedule, table, visibleRecordFields
 } from "./workbench.js";
 import { analysisFilters, analysisSection, loadAnalysis, selectRank } from "./analytics.js";
 import { boundaryField, mountBoundary } from "./boundary.js";
@@ -142,7 +142,6 @@ async function render() {
   stopHomePreviews?.();
   stopHomePreviews = null;
   const key = readRoute();
-  const pestSearch = mod(key)?.group === "病虫害防治";
   const orderQueue = key === "work_orders" && routeParams().get("preset") === "queue";
   const changed = state.route !== key || state.orderQueue !== orderQueue;
   if (changed) { state.query=""; state.status=""; state.searchMode="content"; state.pageNo=1; }
@@ -218,14 +217,14 @@ async function render() {
         <label>统计视图 <select id="report-select">${options.map(r => `<option value="${r.id}" ${r.id===currentReport?"selected":""}>${r.label}</option>`).join("")}</select></label>
         </div>${table(data.columns,data.rows)}${pagination(data)}</section>`;
     } else if (mod(key)) {
-      const args=new URLSearchParams({q:state.query,status:state.status,page:state.pageNo});
-      if (pestSearch) args.set("mode", state.searchMode);
+      const args=new URLSearchParams({q:state.query,status:state.status,page:state.pageNo,mode:state.searchMode});
       if (orderQueue) args.set("preset", "queue");
       const data=await api("modules/"+key+"?"+args);
       if (version!==state.version) return;
       const showAll = orderQueue ? `<a class="btn" href="${link("work_orders")}">全部工单</a>` : "";
       const create = data.can_create ? btn("新增记录",`data-create="${key}"`,"plus",true) : "";
-      const modeSelect = pestSearch ? `<select name="mode" aria-label="检索方式">
+      const supportsSearchModes = data.supports_search_modes ?? (parent === "病虫害防治");
+      const modeSelect = supportsSearchModes ? `<select name="mode" aria-label="检索方式">
         <option value="content" ${state.searchMode==="content"?"selected":""}>内容检索</option>
         <option value="id" ${state.searchMode==="id"?"selected":""}>编号检索</option></select>` : "";
       const placeholder = state.searchMode==="id" ? "输入编号，精确匹配" : "搜索名称、内容等";
@@ -394,6 +393,7 @@ async function detail(key,id) {
   try {
     const d=await api("modules/"+key+"/"+id);
     if (version!==modalVersion||!$("#overlay").open) return;
+    const fields = visibleRecordFields(d.fields, key);
     const buttons=d.actions.map(a=>btn(a.label,`data-act="${esc(a.id)}" data-key="${key}" data-id="${id}"`,"arrow-right",true));
     for (const item of d.create_related) {
       buttons.push(btn(item.label,`data-create="${esc(item.module)}" data-source-id="${id}"`,"plus",true));
@@ -406,7 +406,7 @@ async function detail(key,id) {
     overlay(d.label+" · "+d.title,`
      ${buttons.length?'<div class="detail-actions">'+buttons.join("")+"</div>":""}
      <div class="detail-layout ${historyPanel ? "has-history" : ""}">
-       <section><dl class="field-list">${d.fields.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${detailValue(f)}</dd></div>`).join("")}</dl></section>
+       <section><dl class="field-list">${fields.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${detailValue(f)}</dd></div>`).join("")}</dl></section>
        ${historyPanel}
      </div>`,mode,"记录编号 #"+id);
   } catch(error) { if(version===modalVersion&&$("#overlay").open) overlay("无法读取记录",`<p role="alert">${esc(error.message)}</p>`); }

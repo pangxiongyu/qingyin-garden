@@ -12,10 +12,10 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 from pymysql import MySQLError
 
 from analytics import analysis, analysis_records
-from catalog import ALL, COMPOSITE, FACILITY, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
+from catalog import ALL, COMPOSITE, FACILITY, GROUPS, INTERNAL, MODULES, NOTICE_ORIGINS, ORDER, PEST, PUBLIC, RESOURCE, ROLES, editable_fields
 from db.core import PASSWORD_SCHEME, SIMPLE_DATA, hash_password, verify_password
 from operations import actions_for, create_record, edit_record, fields_for_action, perform
-from repository import Problem, audit, content_search_expressions, db, execute, field_spec, first, insert, label, member, module, query, raw_record, rendered, scalar, scope, source
+from repository import Problem, audit, content_search_expressions, db, execute, field_spec, first, insert, label, member, module, query, raw_record, record_number_search, rendered, scalar, scope, source
 from workbench import chart_records, charts, handover, notifications, read_notice, unread_count
 
 ROOT = Path(__file__).resolve().parent
@@ -200,7 +200,7 @@ def create_app():
             select += PENDING_ORDER_FILTER
         q = request.args.get("q","").strip()[:80]
         mode = request.args.get("mode","")
-        pest_search = meta.group == "病虫害防治"
+        supports_search_modes = meta.group in GROUPS[:5]
         selected = request.args.get("status","")
         status_field = next((f for f in meta.fields if f.key=="status"),None)
         statuses = []
@@ -210,19 +210,13 @@ def create_app():
                 select += " AND t.status=%s"
                 params = [*params,selected]
         if q:
-            if pest_search and mode in ("id","content"):
-                if mode == "id":
-                    number = q[1:] if q.startswith("#") else q
-                    try:
-                        row_id = int(number)
-                    except ValueError:
-                        select += " AND FALSE"
-                    else:
-                        select += " AND t.id=%s"
-                        params = [*params,row_id]
-                else:
-                    select += " AND CONCAT_WS(' ',"+",".join(content_search_expressions(meta,key))+") LIKE %s"
-                    params = [*params,"%"+q+"%"]
+            if supports_search_modes and mode == "id":
+                condition, number_params = record_number_search(meta,q)
+                select += " AND " + condition
+                params = [*params,*number_params]
+            elif supports_search_modes and mode == "content":
+                select += " AND CONCAT_WS(' ',"+",".join(content_search_expressions(meta,key))+") LIKE %s"
+                params = [*params,"%"+q+"%"]
             else:
                 search_keys = [f.key for f in meta.fields if f.key in meta.summary and not f.ref and f.key!="name"]
                 search = ["CAST(t.id AS CHAR)",*["t."+item for item in search_keys]]
@@ -240,7 +234,7 @@ def create_app():
         definitions = {f.key:f for f in meta.fields}
         return jsonify(label=meta.label,columns=[{"key":i,"label":definitions[i].label} for i in meta.summary],
                        rows=[rendered(meta,r,True) for r in rows],total=count,page=page,size=size,statuses=statuses,
-                       can_create=member(meta.create))
+                       can_create=member(meta.create),supports_search_modes=supports_search_modes)
 
     @app.get("/api/modules/<key>/<int:row_id>")
     def detail(key,row_id):
